@@ -15,14 +15,14 @@ equipo:
 FlowMarshal **no** usa las API de los proveedores ni gestiona sus tokens. Ejecuta
 los comandos locales con las sesiones y suscripciones que ya tienes.
 
-> **Estado: fase 2.** A la base técnica de la fase 1 (diagnóstico,
-> configuración, registro de agentes, ejecución de procesos) se suma el ciclo de
-> vida de tareas: contratos, eventos append-only, proyección de estado,
-> checkpoints con evidencia Git y relevo manual entre agentes.
+> **Estado: fase 3.** Sobre la base de las fases 1 y 2 (diagnóstico,
+> configuración, tareas, eventos append-only, checkpoints y relevo) se añade el
+> aislamiento real: cada línea de trabajo obtiene su propia rama y su propio Git
+> worktree, y el checkout del usuario no se modifica nunca.
 >
 > Todavía **no** se ejecutan `claude`, `codex`, `agent` ni `agy`: el único agente
-> ejecutable es el interno `fake`. Tampoco hay worktrees, ejecución paralela,
-> integración ni sesión interactiva PTY. Consulta
+> ejecutable es el interno `fake`. Tampoco hay planificación, ejecución
+> paralela gestionada, integración de ramas ni sesión interactiva PTY. Consulta
 > [`docs/backlog.md`](docs/backlog.md) para el plan por fases.
 
 ---
@@ -112,9 +112,6 @@ uv run flowmarshal task show FM-20260806-A1B2C3D4
 uv run flowmarshal status FM-20260806-A1B2C3D4
 uv run flowmarshal logs FM-20260806-A1B2C3D4
 
-# Arrancar una asignacion con el agente interno
-uv run flowmarshal task start FM-20260806-A1B2C3D4 --agent fake
-
 # Capturar evidencia y transferir el trabajo
 uv run flowmarshal checkpoint create FM-20260806-A1B2C3D4 --assignment ASG-7K3MQ9WZ
 uv run flowmarshal handoff FM-20260806-A1B2C3D4 --from-assignment ASG-7K3MQ9WZ --to-agent fake
@@ -122,6 +119,29 @@ uv run flowmarshal handoff FM-20260806-A1B2C3D4 --from-assignment ASG-7K3MQ9WZ -
 # Reconstruir o verificar la proyeccion
 uv run flowmarshal task rebuild-state FM-20260806-A1B2C3D4
 uv run flowmarshal task rebuild-state FM-20260806-A1B2C3D4 --check
+
+# --- Workspaces aislados (fase 3) ---
+
+# Declarar una asignacion sin arrancar nada
+uv run flowmarshal task assign FM-20260806-A1B2C3D4 --agent fake
+
+# Crear su rama y su worktree
+uv run flowmarshal workspace prepare FM-20260806-A1B2C3D4 --assignment ASG-7K3MQ9WZ
+
+# Arrancar el agente dentro de ese worktree
+uv run flowmarshal task start FM-20260806-A1B2C3D4 --assignment ASG-7K3MQ9WZ
+
+# Atajo: crear, preparar y arrancar de una vez
+uv run flowmarshal task start FM-20260806-A1B2C3D4 --agent fake
+
+# Inspeccionar, reconciliar y retirar
+uv run flowmarshal workspace list FM-20260806-A1B2C3D4
+uv run flowmarshal workspace show FM-20260806-A1B2C3D4 --workspace WS-2VBN8HTR
+uv run flowmarshal workspace reconcile FM-20260806-A1B2C3D4 --check
+uv run flowmarshal workspace remove FM-20260806-A1B2C3D4 --workspace WS-2VBN8HTR
+
+# Preparar la rama de integracion (fase 7 la usara para fusionar)
+uv run flowmarshal workspace prepare-integration FM-20260806-A1B2C3D4
 ```
 
 Añade `--verbose` a cualquier comando para activar logs de depuración:
@@ -306,27 +326,52 @@ configuración global.
 
 ## Ciclo de vida de tareas
 
-Cada tarea vive en su propio directorio bajo la raíz de datos:
+Cada tarea vive en su propio directorio bajo la raíz de datos, y cada línea de
+trabajo obtiene un worktree aislado:
 
 ```text
-%LOCALAPPDATA%\FlowMarshal\tasks\FM-20260806-A1B2C3D4\
-├── task.yaml        contrato, inmutable tras crearse
-├── state.yaml       proyeccion, reconstruible en cualquier momento
-├── events.jsonl     historial canonico, append-only
-├── checkpoints\
-├── logs\
-└── prompts\
+%LOCALAPPDATA%\FlowMarshal\
+├── tasks\FM-20260806-A1B2C3D4\
+│   ├── task.yaml        contrato, inmutable tras crearse
+│   ├── state.yaml       proyeccion, reconstruible en cualquier momento
+│   ├── events.jsonl     historial canonico, append-only
+│   ├── checkpoints\
+│   ├── workspaces\      metadatos auxiliares, uno por workspace
+│   ├── logs\
+│   └── prompts\
+└── w\<repo-hash>\<task-short>\<workspace-short>\   el worktree en si
 ```
 
-La regla que lo gobierna todo: **`events.jsonl` manda**. `state.yaml` es una
-caché derivada; si desaparece o discrepa, se regenera con
-`flowmarshal task rebuild-state`.
+Tres reglas gobiernan el sistema:
 
-Un relevo deja la asignación de origen en `HANDED_OFF` —nunca en `COMPLETED`, no
-terminó el trabajo, lo pasó— y crea la de destino en `READY`, sin arrancarla.
+- **`events.jsonl` manda** sobre la intención. `state.yaml` es una caché
+  derivada; si desaparece o discrepa, se regenera con
+  `flowmarshal task rebuild-state`.
+- **Git manda** sobre la existencia real de un worktree. FlowMarshal nunca
+  afirma que uno existe porque aparezca en `state.yaml`.
+- **El checkout del usuario no se modifica nunca.** Los agentes trabajan en su
+  worktree; los checkpoints capturan evidencia desde ahí.
 
-Detalles completos en [`docs/task-lifecycle.md`](docs/task-lifecycle.md) y
+Una asignación es un turno de un agente; un workspace es una línea de trabajo.
+Un relevo deja el origen en `HANDED_OFF` —nunca en `COMPLETED`, no terminó el
+trabajo, lo pasó—, crea el destino en `READY` y **reutiliza el mismo worktree**,
+con los cambios sin confirmar que ya hubiera dentro.
+
+Detalles completos en [`docs/task-lifecycle.md`](docs/task-lifecycle.md),
+[`docs/workspace-lifecycle.md`](docs/workspace-lifecycle.md),
+[`docs/worktree-safety.md`](docs/worktree-safety.md) y
 [`docs/checkpoint-format.md`](docs/checkpoint-format.md).
+
+### Configuración de workspaces
+
+```yaml
+workspace:
+  root: null                    # null usa %LOCALAPPDATA%\FlowMarshal\w
+  path_warning_threshold: 200   # margen de 60 caracteres bajo el MAX_PATH de Windows
+```
+
+Si trabajas con proyectos muy anidados, una raíz más corta (`D:\w`) puede ser la
+diferencia entre un worktree usable y uno que rompe al llegar al límite de ruta.
 
 ---
 
@@ -369,8 +414,10 @@ está disponible.
 | [`PROJECT_GUIDE.md`](PROJECT_GUIDE.md) | Guía maestra del producto |
 | [`docs/architecture.md`](docs/architecture.md) | Capas, contratos y flujo de ejecución |
 | [`docs/task-lifecycle.md`](docs/task-lifecycle.md) | Tareas, eventos, estados y relevo |
+| [`docs/workspace-lifecycle.md`](docs/workspace-lifecycle.md) | Ramas, worktrees y aislamiento |
+| [`docs/worktree-safety.md`](docs/worktree-safety.md) | Qué protege la retirada de un worktree |
 | [`docs/checkpoint-format.md`](docs/checkpoint-format.md) | Qué guarda un checkpoint y por qué |
-| [`docs/backlog.md`](docs/backlog.md) | Fases 3 a 8 |
+| [`docs/backlog.md`](docs/backlog.md) | Fases 4 a 8 |
 | [`docs/pty-host.md`](docs/pty-host.md) | Contrato del host PTY en .NET |
 | [`docs/adr/`](docs/adr/) | Decisiones de arquitectura |
 

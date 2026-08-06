@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from flowmarshal.domain.assignments import Assignment
 from flowmarshal.domain.clock import UtcDatetime
+from flowmarshal.domain.workspaces import Workspace, WorkspaceKind
 
 __all__ = [
     "CheckpointRef",
@@ -120,11 +121,39 @@ class TaskState(BaseModel):
     last_sequence: int = Field(default=0, ge=0)
     assignments: list[Assignment] = Field(default_factory=list)
     checkpoints: list[CheckpointRef] = Field(default_factory=list)
+    workspaces: list[Workspace] = Field(default_factory=list)
 
     def assignment(self, assignment_id: str) -> Assignment | None:
         """Return the assignment with that id, or ``None``."""
         for candidate in self.assignments:
             if candidate.assignment_id == assignment_id:
+                return candidate
+        return None
+
+    def workspace(self, workspace_id: str) -> Workspace | None:
+        """Return the workspace with that id, or ``None``."""
+        for candidate in self.workspaces:
+            if candidate.id == workspace_id:
+                return candidate
+        return None
+
+    def workspace_for(self, assignment_id: str) -> Workspace | None:
+        """Return the workspace an assignment works in, or ``None``."""
+        assignment = self.assignment(assignment_id)
+        if assignment is None or assignment.workspace_id is None:
+            return None
+        return self.workspace(assignment.workspace_id)
+
+    @property
+    def live_workspaces(self) -> tuple[Workspace, ...]:
+        """Workspaces that have not been removed."""
+        return tuple(item for item in self.workspaces if not item.is_removed)
+
+    @property
+    def integration_workspace(self) -> Workspace | None:
+        """The active integration workspace, of which there is at most one."""
+        for candidate in self.live_workspaces:
+            if candidate.kind is WorkspaceKind.INTEGRATION:
                 return candidate
         return None
 

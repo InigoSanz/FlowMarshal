@@ -23,12 +23,15 @@ from flowmarshal.domain.assignments import AssignmentStatus
 from flowmarshal.domain.clock import Clock, UtcDatetime
 from flowmarshal.domain.ids import IdGenerator
 from flowmarshal.domain.tasks import TaskStatus
+from flowmarshal.domain.workspaces import WorkspaceKind
 
 __all__ = [
     "EVENT_SCHEMA_VERSION",
     "LOCAL_USER",
     "TASK_EVENT_ADAPTER",
     "ActorType",
+    "AssignmentCreatedEvent",
+    "AssignmentCreatedPayload",
     "AssignmentStartedEvent",
     "AssignmentStartedPayload",
     "CheckpointCreatedEvent",
@@ -44,6 +47,10 @@ __all__ = [
     "TaskEventFactory",
     "TaskStatusChangedEvent",
     "TaskStatusChangedPayload",
+    "WorkspacePreparedEvent",
+    "WorkspacePreparedPayload",
+    "WorkspaceRemovedEvent",
+    "WorkspaceRemovedPayload",
 ]
 
 #: Readers reject any other value rather than guessing (see ADR-0006).
@@ -60,7 +67,10 @@ class EventType(StrEnum):
 
     TASK_CREATED = "TASK_CREATED"
     TASK_STATUS_CHANGED = "TASK_STATUS_CHANGED"
+    ASSIGNMENT_CREATED = "ASSIGNMENT_CREATED"
     ASSIGNMENT_STARTED = "ASSIGNMENT_STARTED"
+    WORKSPACE_PREPARED = "WORKSPACE_PREPARED"
+    WORKSPACE_REMOVED = "WORKSPACE_REMOVED"
     CHECKPOINT_CREATED = "CHECKPOINT_CREATED"
     HANDOFF_COMPLETED = "HANDOFF_COMPLETED"
 
@@ -111,14 +121,71 @@ class TaskStatusChangedPayload(BaseModel):
     reason: str | None = None
 
 
+class AssignmentCreatedPayload(BaseModel):
+    """An assignment was declared, before anything runs.
+
+    Separating creation from starting is what lets a plan lay out several
+    assignments and prepare their workspaces before any agent moves (ADR-0009).
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    assignment_id: str = Field(min_length=1)
+    agent_id: str = Field(min_length=1)
+    predecessor_assignment_id: str | None = None
+    workspace_id: str | None = None
+    """Set when the assignment inherits an existing workspace."""
+
+
 class AssignmentStartedPayload(BaseModel):
-    """A new assignment began running under some agent."""
+    """An assignment began running under its agent."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     assignment_id: str = Field(min_length=1)
     agent_id: str = Field(min_length=1)
     execution_id: str = Field(min_length=1)
+    workspace_id: str | None = None
+    """Workspace the agent runs in. ``None`` in phase 2 logs."""
+
+
+class WorkspacePreparedPayload(BaseModel):
+    """A Git worktree was created and verified against git itself."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    workspace_id: str = Field(min_length=1)
+    kind: WorkspaceKind = WorkspaceKind.ASSIGNMENT
+    assignment_id: str | None = None
+    """``None`` for an integration workspace, which belongs to no agent."""
+
+    repository_root: Path
+    worktree_path: Path
+    branch_name: str = Field(min_length=1)
+    base_commit: str = Field(min_length=1)
+
+    head_commit: str | None = None
+    """HEAD git reported after creation."""
+
+    verified: bool = False
+    """True when git confirmed the worktree, its branch and its HEAD."""
+
+
+class WorkspaceRemovedPayload(BaseModel):
+    """A worktree was retired."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    workspace_id: str = Field(min_length=1)
+    previous_path: Path
+    branch_name: str = Field(min_length=1)
+    branch_deleted: bool = False
+    """Branches are kept by default; deleting one is a separate, explicit ask."""
+
+    forced: bool = False
+    was_dirty: bool = False
+    pending_changes: int = Field(default=0, ge=0)
+    reason: str | None = None
 
 
 class CheckpointCreatedPayload(BaseModel):
@@ -156,6 +223,13 @@ class HandoffCompletedPayload(BaseModel):
     target_agent_id: str = Field(min_length=1)
     checkpoint_id: str = Field(min_length=1)
     reason: str | None = None
+
+    workspace_id: str | None = None
+    """Workspace both sides share. ``None`` in phase 2 logs, which had none.
+
+    A handoff never creates a workspace: the incoming session continues in the
+    same worktree, on the same branch, with the same uncommitted work.
+    """
 
 
 # --------------------------------------------------------------------------- #
@@ -197,6 +271,17 @@ class TaskStatusChangedEvent(TaskEventBase):
     payload: TaskStatusChangedPayload
 
 
+class AssignmentCreatedEvent(TaskEventBase):
+    """An assignment was declared, before anything runs."""
+
+    event_type: Literal[EventType.ASSIGNMENT_CREATED] = EventType.ASSIGNMENT_CREATED
+    payload: AssignmentCreatedPayload
+
+    @property
+    def agent_id(self) -> str | None:
+        return self.payload.agent_id
+
+
 class AssignmentStartedEvent(TaskEventBase):
     """An assignment started running."""
 
@@ -206,6 +291,20 @@ class AssignmentStartedEvent(TaskEventBase):
     @property
     def agent_id(self) -> str | None:
         return self.payload.agent_id
+
+
+class WorkspacePreparedEvent(TaskEventBase):
+    """A worktree was created and verified."""
+
+    event_type: Literal[EventType.WORKSPACE_PREPARED] = EventType.WORKSPACE_PREPARED
+    payload: WorkspacePreparedPayload
+
+
+class WorkspaceRemovedEvent(TaskEventBase):
+    """A worktree was retired."""
+
+    event_type: Literal[EventType.WORKSPACE_REMOVED] = EventType.WORKSPACE_REMOVED
+    payload: WorkspaceRemovedPayload
 
 
 class CheckpointCreatedEvent(TaskEventBase):
@@ -234,7 +333,10 @@ class HandoffCompletedEvent(TaskEventBase):
 TaskEvent = Annotated[
     TaskCreatedEvent
     | TaskStatusChangedEvent
+    | AssignmentCreatedEvent
     | AssignmentStartedEvent
+    | WorkspacePreparedEvent
+    | WorkspaceRemovedEvent
     | CheckpointCreatedEvent
     | HandoffCompletedEvent,
     Field(discriminator="event_type"),
@@ -289,6 +391,51 @@ class TaskEventFactory:
 
         def build(sequence: int) -> TaskEvent:
             return TaskStatusChangedEvent(
+                sequence=sequence,
+                event_id=self._ids.new_event_id(),
+                task_id=task_id,
+                occurred_at=self._clock.now(),
+                actor=self._actor,
+                payload=payload,
+            )
+
+        return build
+
+    def assignment_created(self, task_id: str, payload: AssignmentCreatedPayload) -> EventBuilder:
+        """Builder for :class:`AssignmentCreatedEvent`."""
+
+        def build(sequence: int) -> TaskEvent:
+            return AssignmentCreatedEvent(
+                sequence=sequence,
+                event_id=self._ids.new_event_id(),
+                task_id=task_id,
+                occurred_at=self._clock.now(),
+                actor=self._actor,
+                payload=payload,
+            )
+
+        return build
+
+    def workspace_prepared(self, task_id: str, payload: WorkspacePreparedPayload) -> EventBuilder:
+        """Builder for :class:`WorkspacePreparedEvent`."""
+
+        def build(sequence: int) -> TaskEvent:
+            return WorkspacePreparedEvent(
+                sequence=sequence,
+                event_id=self._ids.new_event_id(),
+                task_id=task_id,
+                occurred_at=self._clock.now(),
+                actor=self._actor,
+                payload=payload,
+            )
+
+        return build
+
+    def workspace_removed(self, task_id: str, payload: WorkspaceRemovedPayload) -> EventBuilder:
+        """Builder for :class:`WorkspaceRemovedEvent`."""
+
+        def build(sequence: int) -> TaskEvent:
+            return WorkspaceRemovedEvent(
                 sequence=sequence,
                 event_id=self._ids.new_event_id(),
                 task_id=task_id,

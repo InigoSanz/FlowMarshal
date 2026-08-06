@@ -58,6 +58,18 @@ def start_assignment(task_id: str) -> str:
     return match.group(0)
 
 
+def worktree_of(storage: StorageLayout, task_id: str) -> Path:
+    """Where the task's single workspace actually lives.
+
+    From phase 3 the agent works in an isolated worktree, so a test that wants
+    the agent to see a change has to make it there, not in the checkout.
+    """
+    documents = sorted(storage.task(task_id).workspaces_dir.glob("*.yaml"))
+    assert documents, "no workspace document was written"
+    payload = yaml.safe_load(documents[0].read_text(encoding="utf-8"))
+    return Path(payload["worktree_path"])
+
+
 # --------------------------------------------------------------------------- #
 # task create
 # --------------------------------------------------------------------------- #
@@ -285,9 +297,10 @@ def test_logs_has_no_follow_option(workspace) -> None:
 
 
 def test_checkpoint_create(workspace, storage) -> None:
-    (workspace / "informe de ventas.txt").write_text("cañón\n", encoding="utf-8")
     task_id = create_task()
     assignment_id = start_assignment(task_id)
+    worktree = worktree_of(storage, task_id)
+    (worktree / "informe de ventas.txt").write_text("cañón\n", encoding="utf-8")
 
     result = cli.invoke(app, ["checkpoint", "create", task_id, "--assignment", assignment_id])
 
@@ -447,10 +460,9 @@ def test_rebuild_state_repairs_the_cache(workspace, storage) -> None:
 
 def test_the_complete_phase_two_flow(workspace, storage) -> None:
     """create -> start -> checkpoint -> handoff -> status -> logs -> rebuild."""
-    (workspace / "README.md").write_text("# cambiado\n", encoding="utf-8")
-
     task_id = create_task("--acceptance", "Existen pruebas", "--constraint", "No realizar push")
     assignment_id = start_assignment(task_id)
+    (worktree_of(storage, task_id) / "README.md").write_text("# cambiado\n", encoding="utf-8")
 
     checkpoint = cli.invoke(app, ["checkpoint", "create", task_id, "--assignment", assignment_id])
     assert checkpoint.exit_code == 0, checkpoint.output
@@ -476,10 +488,15 @@ def test_the_complete_phase_two_flow(workspace, storage) -> None:
 
     paths = storage.task(task_id)
     events = paths.events_file.read_text(encoding="utf-8").splitlines()
-    assert len(events) == 6  # created, activated, started, checkpoint, checkpoint, handoff
+    # created, assigned, workspace, activated, started, checkpoint, checkpoint, handoff
+    assert len(events) == 8
 
     state = yaml.safe_load(paths.state_file.read_text(encoding="utf-8"))
     assert state["status"] == "ACTIVE"
     assert len(state["assignments"]) == 2
     assert {item["status"] for item in state["assignments"]} == {"HANDED_OFF", "READY"}
     assert len(state["checkpoints"]) == 2
+
+    # The relay reused the workspace instead of creating a second one.
+    assert len(state["workspaces"]) == 1
+    assert {item["workspace_id"] for item in state["assignments"]} == {state["workspaces"][0]["id"]}

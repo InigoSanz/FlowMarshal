@@ -29,6 +29,7 @@ TASK_FILENAME = "task.yaml"
 STATE_FILENAME = "state.yaml"
 EVENTS_FILENAME = "events.jsonl"
 CHECKPOINTS_DIRNAME = "checkpoints"
+WORKSPACES_DIRNAME = "workspaces"
 LOGS_DIRNAME = "logs"
 PROMPTS_DIRNAME = "prompts"
 CHECKPOINT_MANIFEST_FILENAME = "checkpoint.yaml"
@@ -37,6 +38,7 @@ CHECKPOINT_MANIFEST_FILENAME = "checkpoint.yaml"
 #: path. This is what stops a crafted id from escaping the storage root.
 _TASK_ID_PATTERN = re.compile(r"^FM-\d{8}-[0-9A-Z]{4,32}$")
 _CHECKPOINT_ID_PATTERN = re.compile(r"^CP-[0-9A-Z]{4,32}$")
+_WORKSPACE_ID_PATTERN = re.compile(r"^WS-[0-9A-Z]{4,32}$")
 
 
 def is_task_id(value: str) -> bool:
@@ -47,6 +49,11 @@ def is_task_id(value: str) -> bool:
 def is_checkpoint_id(value: str) -> bool:
     """True when ``value`` is a well-formed checkpoint id."""
     return bool(_CHECKPOINT_ID_PATTERN.match(value))
+
+
+def is_workspace_id(value: str) -> bool:
+    """True when ``value`` is a well-formed workspace id."""
+    return bool(_WORKSPACE_ID_PATTERN.match(value))
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,6 +84,11 @@ class TaskPaths:
         return self.root / CHECKPOINTS_DIRNAME
 
     @property
+    def workspaces_dir(self) -> Path:
+        """Directory holding one metadata document per workspace."""
+        return self.root / WORKSPACES_DIRNAME
+
+    @property
     def logs_dir(self) -> Path:
         """Directory for agent output captured from phase 5 onwards."""
         return self.root / LOGS_DIRNAME
@@ -101,6 +113,17 @@ class TaskPaths:
         """``checkpoint.yaml`` of one checkpoint."""
         return self.checkpoint_dir(checkpoint_id) / CHECKPOINT_MANIFEST_FILENAME
 
+    def workspace_file(self, workspace_id: str) -> Path:
+        """Metadata document of one workspace.
+
+        Raises:
+            InvalidIdentifierError: The id is not well-formed, and would
+                therefore be an unsafe path component.
+        """
+        if not is_workspace_id(workspace_id):
+            raise InvalidIdentifierError(workspace_id, "workspace", "WS-XXXXXXXX")
+        return self.workspaces_dir / f"{workspace_id}.yaml"
+
     def prompt_file(self, execution_id: str) -> Path:
         """Where an execution's briefing is stored.
 
@@ -112,7 +135,13 @@ class TaskPaths:
 
     def create_directories(self) -> None:
         """Create the task directory tree, ignoring what already exists."""
-        for directory in (self.root, self.checkpoints_dir, self.logs_dir, self.prompts_dir):
+        for directory in (
+            self.root,
+            self.checkpoints_dir,
+            self.workspaces_dir,
+            self.logs_dir,
+            self.prompts_dir,
+        ):
             directory.mkdir(parents=True, exist_ok=True)
 
 

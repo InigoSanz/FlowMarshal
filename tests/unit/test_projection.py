@@ -251,9 +251,12 @@ def test_an_assignment_cannot_start_on_a_created_task() -> None:
     assert "an assignment can only start on an ACTIVE task" in str(excinfo.value)
 
 
-def test_a_duplicated_assignment_is_rejected() -> None:
-    with pytest.raises(InvalidTransitionError, match="already exists"):
+def test_an_assignment_cannot_start_twice() -> None:
+    with pytest.raises(InvalidTransitionError) as excinfo:
         project_task([created(1), activated(2), started(3, "ASG-1"), started(4, "ASG-1")])
+
+    assert "ASG-1 is RUNNING" in str(excinfo.value)
+    assert "only a PENDING or READY assignment can start" in str(excinfo.value)
 
 
 def test_a_status_change_from_the_wrong_state_is_rejected() -> None:

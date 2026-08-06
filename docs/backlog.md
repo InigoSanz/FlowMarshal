@@ -1,6 +1,6 @@
 # Backlog
 
-Las fases 1 y 2 están completadas. Este documento describe las siguientes, en
+Las fases 1, 2 y 3 están completadas. Este documento describe las siguientes, en
 orden de dependencia. Cada fase indica qué entrega, qué contratos nuevos
 introduce y cuándo se considera terminada.
 
@@ -42,42 +42,37 @@ Detalle: [`task-lifecycle.md`](task-lifecycle.md),
 
 ---
 
-## Fase 3 — Git worktrees
+## Fase 3 — Git worktrees (COMPLETADA)
 
-Aislamiento real entre agentes.
+Comandos `task assign`, `workspace prepare`, `prepare-integration`, `list`,
+`show`, `remove` y `reconcile`. Ciclo de vida explícito
+`ASSIGNMENT_CREATED → WORKSPACE_PREPARED → ASSIGNMENT_STARTED`. Cada línea de
+trabajo obtiene rama y worktree propios desde el `base_commit` registrado; un
+relevo reutiliza el mismo worktree. Retirada conservadora con lista blanca de
+rutas, compensación ante fallo parcial, y reconciliación entre eventos,
+metadatos y `git worktree list`.
 
-**Entrega**
+Detalle: [`workspace-lifecycle.md`](workspace-lifecycle.md),
+[`worktree-safety.md`](worktree-safety.md),
+[ADR-0008](adr/0008-git-worktrees-as-isolation-boundary.md),
+[ADR-0009](adr/0009-assignment-and-workspace-lifecycles.md).
 
-```powershell
-flowmarshal workspace create DEV-20260806-001 --agent codex
-flowmarshal workspace list
-flowmarshal workspace remove DEV-20260806-001 --agent codex
-```
+**Diferencias respecto a lo previsto**
 
-**Amplía `GitClient`**: `create_branch`, `add_worktree`, `remove_worktree`,
-`list_worktrees`, `diff`, `commit`, `merge`, `detect_conflicts`.
+- La ruta prevista en el ADR-0003
+  (`worktrees\<task-id>\<agente>`) resultó demasiado larga para Windows y se
+  sustituyó por `w\<repo-hash>\<task-short>\<workspace-short>`.
+- Las ramas se nombran por **workspace**, no por agente: varias asignaciones
+  consecutivas comparten una durante los relevos.
+- `commit`, `merge` y `detect_conflicts` se aplazan a la fase 7: sin un comando
+  de integración serían primitivas sin consumidor.
 
-**Convenciones**
+**Aplazado, con decisión tomada**
 
-- Ramas: `flowmarshal/<task-id>/<agente>` y `flowmarshal/<task-id>/integration`.
-- Worktrees: `%LOCALAPPDATA%\FlowMarshal\worktrees\<task-id>\<agente>`, siempre
-  **fuera** del repositorio principal.
-
-**Terminada cuando**
-
-- Dos worktrees coexisten sin tocar el checkout principal.
-- La limpieza valida la ruta antes de borrar y rechaza cualquier ruta fuera del
-  área gestionada.
-- Funciona con un remote Git genérico (servidor propio, Gitea, GitHub, GitLab).
-- Hay pruebas con repositorios temporales, incluidas rutas con espacios.
-
-**Riesgos**
-
-- Borrado de worktrees: es la operación más destructiva del producto. Requiere
-  validación de ruta en lista blanca y pruebas explícitas del caso negativo.
-- Bloqueos de archivo en Windows si un agente sigue vivo dentro del worktree.
-- Longitud máxima de ruta: `<worktree>\<repo profundo>` puede superar 260
-  caracteres. Comprobar la política de rutas largas del equipo.
+- Fusión de ramas y detección de conflictos → fase 7.
+- Reasignación automática de un worktree movido con `git worktree move`: se
+  detecta, se informa, y la resolución es manual.
+- Eliminación forzada de ramas: no implementada a propósito.
 
 ---
 
@@ -260,10 +255,11 @@ la versión desplegada.
 | 3 | Nombre real del ejecutable de Cursor (`agent` vs `cursor-agent`) | Fase 5, verificable ya |
 | 4 | Capacidades reales de cada CLI (hoy son valores declarados) | Fase 5 |
 | 5 | Estrategia ante CLIs que exigen TTY en modo no interactivo | Fase 5 |
-| 6 | Política de rutas largas de Windows para los worktrees | Fase 3 |
 | 7 | Locking multiproceso de `events.jsonl` (¿`msvcrt.locking`, SQLite, supervisor único?) | Fase 5 |
 | 8 | Snapshot de proyección si un log llega a cientos de miles de eventos | Cuando se note |
-| 9 | Si un relevo debe poder llevarse archivos sin seguimiento a otro workspace | Fase 3 |
+| 10 | Estrategia ante bloqueos de archivo en Windows si un agente sigue vivo dentro del worktree | Fase 5 |
+| 11 | Si conviene compartir caché de build entre worktrees (`node_modules`, `target/`) | Fase 7 |
+| 12 | Cómo recuperar un worktree movido con `git worktree move` sin adivinar | Cuando aparezca |
 
 **Resueltas en la fase 2**
 
@@ -273,3 +269,13 @@ la versión desplegada.
 | Dónde poner `start()`/`cancel()` en los adaptadores | Contrato separado `ExecutableAgentAdapter`, en vez de `NotImplementedError`. ADR-0007 |
 | Si un relevo al mismo agente es válido | Sí: es el caso de reinicio por límite de cuota. Lo que no puede repetirse es la asignación |
 | Cómo aislar la raíz de datos en los tests | `FLOWMARSHAL_STORAGE_ROOT`, porque `platformdirs` en Windows ignora `%LOCALAPPDATA%` |
+
+**Resueltas en la fase 3**
+
+| Decisión | Resultado |
+| --- | --- |
+| Política de rutas largas de Windows | Raíz `w\<repo-hash>\<task-short>\<ws-short>`, umbral configurable de 200 caracteres, sin presuponer `LongPathsEnabled`. ADR-0008 |
+| Si un relevo se lleva archivos sin seguimiento a otro workspace | No hace falta: el relevo **reutiliza** el worktree, así que nada se mueve. ADR-0009 |
+| Si un relevo crea rama y worktree nuevos | No. Un relevo es otra sesión sobre la misma línea de trabajo |
+| Qué es autoridad sobre la existencia de un worktree | Git. Los eventos son intención; `state.yaml` proyección. ADR-0008 |
+| Cómo evitar que un título de tarea acabe en un nombre de rama | Las ramas se derivan solo de identificadores, mediante `BranchNamePolicy` |

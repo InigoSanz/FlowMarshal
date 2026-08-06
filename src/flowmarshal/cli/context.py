@@ -38,6 +38,8 @@ from flowmarshal.storage.checkpoint_repository import FileSystemCheckpointReposi
 from flowmarshal.storage.event_store import JsonlEventStore
 from flowmarshal.storage.layout import StorageLayout
 from flowmarshal.storage.task_repository import FileSystemTaskRepository
+from flowmarshal.storage.workspace_paths import WORKTREE_DIRNAME, WorkspacePathPolicy
+from flowmarshal.storage.workspace_repository import FileSystemWorkspaceRepository
 
 __all__ = ["AppContext", "build_context", "handled_errors"]
 
@@ -59,6 +61,9 @@ class AppContext:
     layout: StorageLayout
     services: TaskServices
     """Dependencies for the task use cases, wired once per invocation."""
+
+    workspace_paths: WorkspacePathPolicy
+    """Where worktrees go, and the whitelist guarding destructive operations."""
 
     @property
     def config(self) -> FlowMarshalConfig:
@@ -100,16 +105,25 @@ def build_context(
     layout = StorageLayout(root=loaded.config.storage.root)
     repository = FileSystemTaskRepository(layout)
 
+    workspace_paths = WorkspacePathPolicy(
+        # A configured root wins; otherwise a single-letter directory under the
+        # storage root, because every character counts against MAX_PATH.
+        root=loaded.config.workspace.root or layout.root / WORKTREE_DIRNAME,
+        warning_threshold=loaded.config.workspace.path_warning_threshold,
+    )
+
     services = TaskServices(
         repository=repository,
         events=JsonlEventStore(layout),
         checkpoints=FileSystemCheckpointRepository(layout),
+        workspaces=FileSystemWorkspaceRepository(layout),
         projector=TaskProjector(),
         registry=registry,
         git=git,
         clock=resolved_clock,
         ids=resolved_ids,
         event_factory=TaskEventFactory(resolved_clock, resolved_ids),
+        workspace_paths=workspace_paths,
     )
 
     return AppContext(
@@ -121,6 +135,7 @@ def build_context(
         registry=registry,
         layout=layout,
         services=services,
+        workspace_paths=workspace_paths,
     )
 
 

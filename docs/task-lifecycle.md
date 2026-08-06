@@ -1,10 +1,15 @@
 # Ciclo de vida de una tarea
 
 Cómo nace, avanza y se transfiere una tarea en FlowMarshal. Refleja lo
-implementado en la **fase 2**; lo que falta está marcado como tal.
+implementado en las **fases 2 y 3**; lo que falta está marcado como tal.
 
-Decisiones de fondo: [ADR-0006](adr/0006-event-log-and-state-projection.md) y
-[ADR-0007](adr/0007-executable-agent-adapter.md).
+El aislamiento —ramas, worktrees y su retirada— tiene documento propio:
+[`workspace-lifecycle.md`](workspace-lifecycle.md).
+
+Decisiones de fondo: [ADR-0006](adr/0006-event-log-and-state-projection.md),
+[ADR-0007](adr/0007-executable-agent-adapter.md),
+[ADR-0008](adr/0008-git-worktrees-as-isolation-boundary.md) y
+[ADR-0009](adr/0009-assignment-and-workspace-lifecycles.md).
 
 ---
 
@@ -16,23 +21,41 @@ flowmarshal task create "..."
         ▼
    tarea CREATED
         │
-flowmarshal task start <id> --agent fake
-        │  TASK_STATUS_CHANGED (CREATED -> ACTIVE)
+flowmarshal task assign <id> --agent fake
+        │  ASSIGNMENT_CREATED
+        ▼
+   asignación PENDING                      sin worktree, sin agente
+        │
+flowmarshal workspace prepare <id> --assignment <asg>
+        │  WORKSPACE_PREPARED
+        ▼
+   asignación READY                        rama y worktree propios
+        │
+flowmarshal task start <id> --assignment <asg>
+        │  TASK_STATUS_CHANGED (CREATED -> ACTIVE, solo la primera vez)
         │  ASSIGNMENT_STARTED
         ▼
-   tarea ACTIVE, asignación RUNNING
+   tarea ACTIVE, asignación RUNNING        el agente trabaja en su worktree
         │
 flowmarshal checkpoint create <id> --assignment <asg>
         │  CHECKPOINT_CREATED
         ▼
-   evidencia Git + contribución del agente en disco
+   evidencia Git del worktree + contribución del agente
         │
 flowmarshal handoff <id> --from-assignment <asg> --to-agent <otro>
         │  CHECKPOINT_CREATED
         │  HANDOFF_COMPLETED
         ▼
-   origen HANDED_OFF, destino READY
+   origen HANDED_OFF, destino READY        mismo worktree, misma rama
 ```
+
+Los tres primeros pasos tienen un atajo, conservado de la fase 2:
+
+```powershell
+flowmarshal task start <id> --agent fake
+```
+
+`--agent` y `--assignment` no se pueden combinar.
 
 En cualquier momento:
 
@@ -110,9 +133,9 @@ manipulado escape de la raíz de almacenamiento.
 
 | Estado | Significado |
 | --- | --- |
-| `PENDING` | Creada, con dependencias sin satisfacer |
-| `READY` | Se puede arrancar. Aquí aterriza el destino de un relevo |
-| `RUNNING` | Hay una ejecución en curso |
+| `PENDING` | Declarada, todavía sin worktree |
+| `READY` | Tiene rama y worktree; se puede arrancar. Aquí aterriza el destino de un relevo |
+| `RUNNING` | Hay una ejecución en curso, dentro del worktree |
 | `WAITING_FOR_USER` | Bloqueada esperando una decisión humana |
 | `BLOCKED` / `BLOCKED_QUOTA` | Bloqueada; la segunda, por límite de uso (fase 5) |
 | `COMPLETED` | Terminó su trabajo. **Nunca** lo pone un relevo |
@@ -130,9 +153,12 @@ transición posible, y por tanto tampoco relevo.
 | --- | --- | --- |
 | `TASK_CREATED` | Siempre secuencia 1 | título, repositorio, rama y commit base, criterios, restricciones |
 | `TASK_STATUS_CHANGED` | Transición explícita de la tarea | anterior, actual, motivo |
-| `ASSIGNMENT_STARTED` | Un agente arranca | asignación, agente, ejecución |
+| `ASSIGNMENT_CREATED` | Se declara una asignación | asignación, agente, predecesora, workspace |
+| `WORKSPACE_PREPARED` | Se crea y verifica un worktree | workspace, tipo, asignación, repositorio, ruta, rama, commit base, HEAD, verificado |
+| `ASSIGNMENT_STARTED` | Un agente arranca | asignación, agente, ejecución, workspace |
 | `CHECKPOINT_CREATED` | Se persiste un checkpoint | checkpoint, asignación, agente, rama, HEAD, sucio, nº de archivos |
-| `HANDOFF_COMPLETED` | Se transfiere una asignación | origen, su estado final, destino, agente destino, checkpoint, motivo |
+| `WORKSPACE_REMOVED` | Se retira un worktree | workspace, ruta anterior, rama, si se borró, si fue forzado, estado previo, motivo |
+| `HANDOFF_COMPLETED` | Se transfiere una asignación | origen, su estado final, destino, agente destino, checkpoint, workspace, motivo |
 
 Estructura común:
 
@@ -178,6 +204,9 @@ Reglas:
 
 - **Un relevo no completa nada.** El origen queda `HANDED_OFF`, nunca
   `COMPLETED`: no terminó el trabajo, lo pasó.
+- **Un relevo reutiliza el workspace.** No crea rama ni worktree nuevos: la
+  asignación entrante hereda el directorio, la rama y todos los cambios sin
+  confirmar que ya hubiera dentro.
 - **Si el checkpoint falla, no hay relevo.** No se anexa ningún evento y el
   origen sigue como estaba.
 - **El destino no arranca solo.** Queda `READY` y decide el usuario. El arranque
@@ -222,9 +251,10 @@ los valores **proyectados**, porque el log manda.
 ## 8. Lo que la fase 2 no hace
 
 - No ejecuta `claude`, `codex`, `agent` ni `agy`. Solo el agente `fake`.
-- No crea ramas ni worktrees: todas las asignaciones comparten el checkout.
 - No arranca automáticamente el destino de un relevo.
+- No planifica ni reparte una tarea entre varios agentes.
+- No fusiona ramas ni resuelve conflictos.
 - No ejecuta verificaciones. `VerificationEvidence` existe y siempre está vacía.
 - No captura el **contenido** de los archivos sin seguimiento de Git, solo sus
-  rutas. Un relevo asume que se continúa en el mismo workspace.
+  rutas. Un relevo continúa en el mismo worktree, así que no hace falta.
 - No hay seguridad entre procesos al escribir el log. Ver ADR-0006.

@@ -16,6 +16,7 @@ from flowmarshal.cli.commands.init import init
 from flowmarshal.cli.commands.logs import logs
 from flowmarshal.cli.commands.status import status
 from flowmarshal.cli.commands.task import task_app
+from flowmarshal.cli.commands.workspace import workspace_app
 from flowmarshal.cli.logging_setup import configure_logging
 from flowmarshal.errors import FlowMarshalError
 from flowmarshal.ui.console import build_console
@@ -43,6 +44,7 @@ app.add_typer(agent_app, name="agent")
 app.add_typer(config_app, name="config")
 app.add_typer(task_app, name="task")
 app.add_typer(checkpoint_app, name="checkpoint")
+app.add_typer(workspace_app, name="workspace")
 
 
 def _version_callback(value: bool) -> None:

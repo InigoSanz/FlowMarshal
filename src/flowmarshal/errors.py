@@ -14,6 +14,7 @@ __all__ = [
     "AgentNotExecutableError",
     "AssignmentNotFoundError",
     "AssignmentNotTransferableError",
+    "BranchProtectedError",
     "CheckpointError",
     "ConfigurationError",
     "CorruptEventLogError",
@@ -22,17 +23,27 @@ __all__ = [
     "EventTaskMismatchError",
     "EventTooLargeError",
     "FlowMarshalError",
+    "GitCommandError",
     "HandoffError",
+    "InvalidBranchNameError",
     "InvalidIdentifierError",
     "InvalidTransitionError",
     "NotAGitRepositoryError",
     "ProjectNotInitializedError",
     "ProjectionError",
+    "ReconciliationError",
     "TaskAlreadyExistsError",
     "TaskNotFoundError",
     "UnknownAgentError",
     "UnsupportedEventSchemaError",
     "UnsupportedSchemaError",
+    "WorkspaceAlreadyExistsError",
+    "WorkspaceCompensationError",
+    "WorkspaceDirtyError",
+    "WorkspaceError",
+    "WorkspaceNotFoundError",
+    "WorkspacePathError",
+    "WorkspacePathTooLongError",
 ]
 
 
@@ -317,3 +328,145 @@ class CheckpointError(FlowMarshalError):
     When this is raised no event has been appended: a checkpoint that failed
     halfway must not leave a ``CHECKPOINT_CREATED`` behind.
     """
+
+
+# --------------------------------------------------------------------------- #
+# Git and workspaces
+# --------------------------------------------------------------------------- #
+
+
+class GitCommandError(FlowMarshalError):
+    """Raised when a git command FlowMarshal depends on failed."""
+
+    def __init__(self, command: str, detail: str, *, cwd: Path | None = None) -> None:
+        self.command = command
+        where = f" in {cwd}" if cwd is not None else ""
+        super().__init__(f"'git {command}' failed{where}: {detail}")
+
+
+class InvalidBranchNameError(FlowMarshalError):
+    """Raised when a branch name would not be a safe, valid ref."""
+
+    def __init__(self, branch: str, reason: str) -> None:
+        self.branch = branch
+        super().__init__(
+            f"{branch!r} is not a usable branch name: {reason}. FlowMarshal derives branch "
+            f"names from identifiers only, never from a task title."
+        )
+
+
+class WorkspaceError(FlowMarshalError):
+    """Base class for workspace failures."""
+
+
+class WorkspaceNotFoundError(WorkspaceError):
+    """Raised when a workspace id does not belong to the given task."""
+
+    def __init__(self, workspace_id: str, task_id: str, known: tuple[str, ...]) -> None:
+        self.workspace_id = workspace_id
+        known_text = ", ".join(known) if known else "(none yet)"
+        super().__init__(
+            f"Workspace {workspace_id!r} does not belong to task {task_id}. "
+            f"Workspaces on this task: {known_text}. "
+            f"Run 'flowmarshal workspace list {task_id}' to see them."
+        )
+
+
+class WorkspaceAlreadyExistsError(WorkspaceError):
+    """Raised when an assignment already owns a live workspace."""
+
+    def __init__(self, assignment_id: str, workspace_id: str) -> None:
+        self.assignment_id = assignment_id
+        self.workspace_id = workspace_id
+        super().__init__(
+            f"Assignment {assignment_id} already uses workspace {workspace_id}. "
+            f"A line of work keeps one workspace; preparing another would split it."
+        )
+
+
+class WorkspaceDirtyError(WorkspaceError):
+    """Raised when removal would discard uncommitted work."""
+
+    def __init__(self, workspace_id: str, path: Path, changes: int) -> None:
+        self.workspace_id = workspace_id
+        super().__init__(
+            f"Workspace {workspace_id} has {changes} uncommitted change(s) in {path}. "
+            f"Removing it would discard them. Commit them, or pass --force to accept the loss."
+        )
+
+
+class WorkspacePathError(WorkspaceError):
+    """Raised when a path fails the managed-root whitelist.
+
+    Every destructive operation checks this first. FlowMarshal never runs a
+    recursive delete on a path it was handed; it delegates to
+    ``git worktree remove``, and this check is the layer in front of that.
+    """
+
+    def __init__(self, path: Path, reason: str) -> None:
+        self.path = path
+        super().__init__(
+            f"Refusing to operate on {path}: {reason}. FlowMarshal only touches worktrees "
+            f"inside its managed workspace root."
+        )
+
+
+class WorkspacePathTooLongError(WorkspaceError):
+    """Raised when a planned worktree path leaves too little room for project files."""
+
+    def __init__(self, path: Path, length: int, threshold: int) -> None:
+        self.path = path
+        super().__init__(
+            f"The worktree path would be {length} characters, over the {threshold} character "
+            f"threshold:\n  {path}\n"
+            f"Windows limits most paths to 260 characters, and the project's own files are "
+            f"nested below this one. Configure a shorter 'workspace.root', or raise "
+            f"'workspace.path_warning_threshold' if long paths are enabled on this machine."
+        )
+
+
+class WorkspaceCompensationError(WorkspaceError):
+    """Raised when a worktree was created but could not be recorded or undone.
+
+    This is the honest report of a partial failure: Git changed, FlowMarshal's
+    history did not, and the automatic rollback also failed. Nothing is hidden,
+    and the message carries what is needed to finish by hand.
+    """
+
+    def __init__(
+        self,
+        *,
+        repository_root: Path,
+        worktree_path: Path,
+        branch: str,
+        cause: str,
+        compensation_detail: str,
+    ) -> None:
+        self.repository_root = repository_root
+        self.worktree_path = worktree_path
+        self.branch = branch
+        super().__init__(
+            f"A worktree was created but could not be recorded, and the automatic rollback "
+            f"failed.\n"
+            f"  cause          {cause}\n"
+            f"  rollback       {compensation_detail}\n"
+            f"  repository     {repository_root}\n"
+            f"  worktree path  {worktree_path}\n"
+            f"  branch         {branch}\n"
+            f"Finish by hand from the repository:\n"
+            f'  git worktree remove --force "{worktree_path}"\n'
+            f"  git branch --delete {branch}\n"
+            f"Then run 'flowmarshal workspace reconcile <task-id> --check'."
+        )
+
+
+class BranchProtectedError(WorkspaceError):
+    """Raised when a branch is refused for deletion."""
+
+    def __init__(self, branch: str, reason: str) -> None:
+        self.branch = branch
+        super().__init__(f"Refusing to delete branch {branch!r}: {reason}.")
+
+
+class ReconciliationError(WorkspaceError):
+    """Raised when a divergence cannot be repaired without a human decision."""

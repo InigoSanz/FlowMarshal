@@ -93,6 +93,13 @@ class Assignment(BaseModel):
     execution_id: str | None = None
     """Identifier of the agent execution, when one has been started."""
 
+    workspace_id: str | None = None
+    """Isolated worktree this assignment works in.
+
+    Shared with the assignments it succeeds: a handoff continues the same line
+    of work, in the same workspace, on the same branch (ADR-0009).
+    """
+
     predecessor_assignment_id: str | None = None
     """The assignment this one took over from, for handoff targets."""
 

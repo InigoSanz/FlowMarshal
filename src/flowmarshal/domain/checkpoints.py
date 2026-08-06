@@ -107,6 +107,15 @@ class CheckpointManifest(BaseModel):
     agent_id: str = Field(min_length=1)
     created_at: UtcDatetime
 
+    workspace_id: str | None = None
+    """Isolated workspace the evidence was captured from.
+
+    ``None`` for phase 2 checkpoints, which were taken from the main checkout.
+    """
+
+    worktree_path: Path | None = None
+    branch_name: str | None = None
+
     git: GitEvidence
     contribution: AgentCheckpointContribution
     verification: VerificationEvidence = VerificationEvidence()

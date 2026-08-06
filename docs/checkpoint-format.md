@@ -40,8 +40,13 @@ assignment_id: ASG-7K3MQ9WZ
 agent_id: fake
 created_at: '2026-08-06T11:04:07Z'
 
+# Desde la fase 3, la evidencia viene del worktree aislado de la asignacion.
+workspace_id: WS-EF56GH78
+worktree_path: C:\Users\...\FlowMarshal\w\9c1c7b431fc2\20260806-a1b2cd34\ef56gh78
+branch_name: flowmarshal/fm-20260806-a1b2cd34/ws-ef56gh78
+
 git:
-  repository_root: C:\Proyectos\pedidos
+  repository_root: C:\Users\...\FlowMarshal\w\9c1c7b431fc2\20260806-a1b2cd34\ef56gh78
   branch: develop            # null si HEAD está desprendido
   head_commit: 716e9d2…      # sha completo; null si no hay commits
   is_detached: false
@@ -82,8 +87,16 @@ staged_patch: null
 
 ## 3. La evidencia de Git
 
+**Se captura desde el worktree de la asignación**, nunca desde el checkout del
+usuario: describir el árbol de trabajo del usuario contaría los cambios
+equivocados. Los campos `workspace_id`, `worktree_path` y `branch_name` dicen de
+dónde salió, y `git.repository_root` apunta al worktree, no al repositorio.
+
+Las asignaciones creadas antes de la fase 3 no tienen workspace; sus checkpoints
+llevan esos tres campos a `null` y siguen capturando desde el repositorio.
+
 Se captura con estos comandos, siempre como listas de argumentos y a través del
-`GitClient` de la fase 1:
+`GitClient`:
 
 | Dato | Comando |
 | --- | --- |
@@ -128,9 +141,10 @@ cambiar de bytes, y un parche cuyos bytes cambiaron **ya no se aplica**. Es la
 arbitrario dentro del directorio de la tarea, incluidos `node_modules` o un
 `target/` recién construido si el `.gitignore` no está afinado.
 
-Consecuencia, y hay que tenerla presente: **un relevo de la fase 2 presupone que
-se continúa en el mismo workspace**. Llevar trabajo sin seguimiento a otra
-máquina o a otro checkout necesitará los worktrees de la fase 3.
+Consecuencia, y hay que tenerla presente: **un relevo continúa en el mismo
+worktree**, y por eso no hace falta copiarlos: el agente entrante los encuentra
+donde estaban. Llevar trabajo sin seguimiento a otra máquina o a otro checkout
+sigue sin estar soportado.
 
 El manifiesto lo dice explícitamente y la CLI lo avisa cuando hay archivos sin
 seguimiento:

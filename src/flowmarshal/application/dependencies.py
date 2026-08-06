@@ -7,7 +7,8 @@ double is a single substitution here.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import Path
 
 from flowmarshal.agents.registry import AgentRegistry
 from flowmarshal.domain.clock import Clock
@@ -20,7 +21,10 @@ from flowmarshal.errors import AgentNotExecutableError
 from flowmarshal.projection.task_projector import TaskProjector
 from flowmarshal.storage.checkpoint_repository import CheckpointRepository
 from flowmarshal.storage.event_store import EventStore
+from flowmarshal.storage.locks import KeyedLocks
 from flowmarshal.storage.task_repository import TaskRepository
+from flowmarshal.storage.workspace_paths import WorkspacePathPolicy
+from flowmarshal.storage.workspace_repository import WorkspaceRepository
 
 __all__ = ["TaskServices"]
 
@@ -32,12 +36,20 @@ class TaskServices:
     repository: TaskRepository
     events: EventStore
     checkpoints: CheckpointRepository
+    workspaces: WorkspaceRepository
     projector: TaskProjector
     registry: AgentRegistry
     git: GitClient
     clock: Clock
     ids: IdGenerator
     event_factory: TaskEventFactory
+    workspace_paths: WorkspacePathPolicy
+    workspace_locks: KeyedLocks = field(default_factory=KeyedLocks)
+    """Serialises workspace preparation and removal, one lock per task.
+
+    Keyed rather than global: two tasks must never wait on each other. The
+    guarantee is within a single process, as declared in ADR-0006.
+    """
 
     async def read_events(self, task_id: str) -> tuple[TaskEvent, ...]:
         """Read the canonical log of a task."""
@@ -57,6 +69,20 @@ class TaskServices:
         state = await self.project(task_id)
         await self.repository.save_state(state)
         return state
+
+    async def workspace_cwd(self, task_id: str, assignment_id: str) -> Path:
+        """Directory an assignment's agent works in.
+
+        The isolated worktree when the assignment has one, and the main
+        checkout otherwise. Phase 2 assignments have none, and FlowMarshal
+        still has to be able to read them.
+        """
+        state = await self.project(task_id)
+        workspace = state.workspace_for(assignment_id)
+        if workspace is not None and not workspace.is_removed:
+            return workspace.worktree_path
+        spec = await self.repository.load_spec(task_id)
+        return spec.repository.root
 
     def executable_agent(self, agent_id: str) -> ExecutableAgentAdapter:
         """Resolve an agent that FlowMarshal can actually run.

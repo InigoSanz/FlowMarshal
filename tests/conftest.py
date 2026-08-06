@@ -36,6 +36,8 @@ from flowmarshal.storage.checkpoint_repository import FileSystemCheckpointReposi
 from flowmarshal.storage.event_store import JsonlEventStore
 from flowmarshal.storage.layout import StorageLayout
 from flowmarshal.storage.task_repository import FileSystemTaskRepository
+from flowmarshal.storage.workspace_paths import WORKTREE_DIRNAME, WorkspacePathPolicy
+from flowmarshal.storage.workspace_repository import FileSystemWorkspaceRepository
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 
@@ -162,6 +164,19 @@ def storage_layout(path_with_spaces: Path) -> StorageLayout:
 
 
 @pytest.fixture
+def workspace_paths(storage_layout: StorageLayout) -> WorkspacePathPolicy:
+    """Worktree root under the temporary storage, never the real machine.
+
+    The threshold is generous because pytest's own temporary directory names
+    are long; path-length behaviour has its own dedicated tests.
+    """
+    return WorkspacePathPolicy(
+        root=storage_layout.root / WORKTREE_DIRNAME,
+        warning_threshold=4096,
+    )
+
+
+@pytest.fixture
 def event_store(storage_layout: StorageLayout) -> JsonlEventStore:
     """A JSONL event store over the temporary storage root."""
     return JsonlEventStore(storage_layout)
@@ -176,6 +191,7 @@ def fake_agent(fixed_clock: FixedClock) -> FakeAgentAdapter:
 @pytest.fixture
 def services_factory(
     storage_layout: StorageLayout,
+    workspace_paths: WorkspacePathPolicy,
     fixed_clock: FixedClock,
     sequential_ids: SequentialIdGenerator,
     fake_agent: FakeAgentAdapter,
@@ -189,6 +205,7 @@ def services_factory(
         agents: Sequence[AgentAdapter] | None = None,
         config: FlowMarshalConfig | None = None,
         layout: StorageLayout | None = None,
+        paths: WorkspacePathPolicy | None = None,
     ) -> TaskServices:
         resolved_layout = layout or storage_layout
         resolved_config = config or FlowMarshalConfig()
@@ -210,12 +227,14 @@ def services_factory(
             repository=FileSystemTaskRepository(resolved_layout),
             events=JsonlEventStore(resolved_layout),
             checkpoints=FileSystemCheckpointRepository(resolved_layout),
+            workspaces=FileSystemWorkspaceRepository(resolved_layout),
             projector=TaskProjector(),
             registry=AgentRegistry(adapters),
             git=git,
             clock=fixed_clock,
             ids=sequential_ids,
             event_factory=TaskEventFactory(fixed_clock, sequential_ids),
+            workspace_paths=paths or workspace_paths,
         )
 
     return build

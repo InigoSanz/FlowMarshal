@@ -38,6 +38,10 @@ class HandoffService:
     quota-reset case: an agent hits its usage limit and a fresh session of the
     same CLI continues from the checkpoint. What may not repeat is the
     assignment, not the agent.
+
+    The workspace is **reused**, never recreated: a handoff is another session
+    on the same line of work, so the incoming assignment inherits the worktree,
+    the branch and every uncommitted change already in it (ADR-0009).
     """
 
     __slots__ = ("_checkpoints", "_services")
@@ -74,7 +78,16 @@ class HandoffService:
         # Validate the target before spending a checkpoint on it.
         services.executable_agent(target_agent_id)
 
-        captured = await self._checkpoints.capture(spec, source)
+        # The incoming session continues in the same worktree, on the same
+        # branch, with the same uncommitted work. No new workspace is created.
+        workspace = state.workspace_for(source_assignment_id)
+        if workspace is not None and workspace.is_removed:
+            raise HandoffError(
+                f"The workspace of assignment {source_assignment_id} ({workspace.id}) has been "
+                f"removed, so there is nothing to hand over. Prepare a new workspace instead."
+            )
+
+        captured = await self._checkpoints.capture(spec, source, workspace=workspace)
         manifest = captured.checkpoint.manifest
 
         target_assignment_id = services.ids.new_assignment_id()
@@ -105,11 +118,16 @@ class HandoffService:
                     target_agent_id=target_agent_id,
                     checkpoint_id=manifest.checkpoint_id,
                     reason=reason,
+                    workspace_id=workspace.id if workspace else None,
                 ),
             ),
         )
 
         final_state = await services.refresh_state(task_id)
+        if workspace is not None:
+            updated_workspace = final_state.workspace(workspace.id)
+            if updated_workspace is not None:
+                await services.workspaces.save(updated_workspace)
         updated_source = final_state.assignment(source.assignment_id)
         target = final_state.assignment(target_assignment_id)
         if updated_source is None or target is None:  # pragma: no cover - just projected

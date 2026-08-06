@@ -1,9 +1,10 @@
 # Arquitectura
 
-Este documento describe **lo que existe hoy** (fases 1 y 2). Para el producto
+Este documento describe **lo que existe hoy** (fases 1 a 3). Para el producto
 completo, consulta [`../PROJECT_GUIDE.md`](../PROJECT_GUIDE.md); para lo que
-falta, [`backlog.md`](backlog.md). El ciclo de vida de una tarea tiene su propio
-documento: [`task-lifecycle.md`](task-lifecycle.md).
+falta, [`backlog.md`](backlog.md). Los ciclos de vida tienen sus propios
+documentos: [`task-lifecycle.md`](task-lifecycle.md) y
+[`workspace-lifecycle.md`](workspace-lifecycle.md).
 
 ---
 
@@ -66,6 +67,7 @@ instrumentable.
 | `EventStore` | `storage/event_store.py` | `JsonlEventStore` |
 | `TaskRepository` | `storage/task_repository.py` | `FileSystemTaskRepository` |
 | `CheckpointRepository` | `storage/checkpoint_repository.py` | `FileSystemCheckpointRepository` |
+| `WorkspaceRepository` | `storage/workspace_repository.py` | `FileSystemWorkspaceRepository` |
 | `GitClient` | `domain/git.py` | `GitCliClient` |
 | `DiagnosticCheck` | `domain/diagnostics.py` | 11 comprobaciones en `diagnostics/checks.py` |
 
@@ -192,6 +194,23 @@ proyección derivada y desechable. Detalle completo en
   produce siempre el mismo estado, y rechaza historiales imposibles en lugar de
   inventar uno plausible.
 
+### 2.6.1 Tres fuentes, tres autoridades
+
+A partir de la fase 3 conviven tres descripciones de un workspace, y pueden
+discrepar:
+
+| Fuente | Autoridad sobre |
+| --- | --- |
+| `events.jsonl` | La **intención**: qué pidió FlowMarshal y cuándo |
+| `workspaces/<id>.yaml` | Una **copia legible**, auxiliar y reconstruible |
+| `git worktree list` | La **existencia real** del worktree |
+
+FlowMarshal nunca afirma que un worktree existe porque aparezca en `state.yaml`.
+Tras crear uno se le pregunta a Git —ruta, rama y HEAD— y solo entonces se anexa
+`WORKSPACE_PREPARED`. `workspace list` muestra las dos columnas, `Recorded` y
+`Git`, precisamente porque pueden no coincidir, y `workspace reconcile` existe
+para cuando no coinciden.
+
 ### 2.7 Escrituras atómicas
 
 Todo documento mutable (`state.yaml`, manifiestos de checkpoint) se reemplaza
@@ -221,6 +240,8 @@ src/flowmarshal/
 │   ├── ids.py             IdGenerator (aleatorio, no un contador)
 │   ├── tasks.py           TaskSpec, TaskState, TaskStatus
 │   ├── assignments.py     Assignment, AssignmentStatus
+│   ├── workspaces.py      Workspace, WorkspaceKind, WorkspaceStatus
+│   ├── branch_policy.py   nombres de rama derivados SOLO de identificadores
 │   ├── events.py          union discriminada de eventos + TaskEventFactory
 │   ├── checkpoints.py     CheckpointManifest, contribucion del agente
 │   ├── diagnostics.py     CheckStatus, CheckResult, DiagnosticCheck
@@ -229,17 +250,24 @@ src/flowmarshal/
 │   └── task_projector.py  eventos -> TaskState. PURO: sin E/S ni reloj
 ├── application/
 │   ├── dependencies.py    TaskServices, el paquete de dependencias
-│   ├── create_task.py start_assignment.py create_checkpoint.py
-│   ├── handoff.py rebuild_state.py queries.py
+│   ├── create_task.py create_assignment.py start_assignment.py
+│   ├── prepare_workspace.py  crea worktree + rama, con compensacion
+│   ├── remove_workspace.py   retirada conservadora
+│   ├── reconcile_workspaces.py
+│   ├── create_checkpoint.py handoff.py rebuild_state.py
+│   ├── queries.py workspace_queries.py
 │   ├── briefing.py        el prompt entregado a cada ejecucion
 │   ├── executions.py      reconstruye AgentExecution desde disco
 │   └── git_evidence.py    captura rama, HEAD, status y ambos diffs
 ├── storage/
 │   ├── layout.py          rutas por tarea + validacion de ids
+│   ├── workspace_paths.py rutas de worktree + LISTA BLANCA
+│   ├── locks.py           KeyedLocks, un lock por clave
 │   ├── atomic_file.py     temporal -> fsync -> os.replace
 │   ├── event_store.py     JsonlEventStore, un lock por tarea
 │   ├── task_repository.py contrato y proyeccion en YAML
-│   └── checkpoint_repository.py
+│   ├── checkpoint_repository.py
+│   └── workspace_repository.py
 ├── processes/
 │   ├── executables.py     resolucion con PATHEXT
 │   ├── encoding.py        decodificacion tolerante de la consola
@@ -268,10 +296,12 @@ src/flowmarshal/
 │   ├── logging_setup.py
 │   └── commands/          doctor.py init.py config.py agent.py
 │                          task.py checkpoint.py handoff.py status.py logs.py
+│                          workspace.py
 └── ui/
     ├── console.py
-    ├── tables.py          fase 1
-    └── task_tables.py     fase 2
+    ├── tables.py           fase 1
+    ├── task_tables.py      fase 2
+    └── workspace_tables.py fase 3
 ```
 
 ---
@@ -381,6 +411,8 @@ desarrollador.
 | Proceso | Intérprete de Python real | Timeout, cancelación, códigos de salida, `.cmd`, codificación |
 | Event store | Directorios temporales | Secuencias, durabilidad, concurrencia, corrupción |
 | Proyección | Eventos construidos a mano | Transiciones válidas e imposibles, determinismo |
+| Rutas | Directorios temporales, junctions | Lista blanca, fingerprints, longitud, reparse points |
+| Worktrees | Repositorios temporales reales | Aislamiento, commit base, compensación, retirada, reconciliación |
 | Integración Git | Repositorios temporales reales | Rama, HEAD desprendido, sin commits, evidencia de checkpoint |
 | CLI | `typer.testing.CliRunner` | Códigos de salida y salida por consola |
 
@@ -416,8 +448,9 @@ toque, no como huecos vacíos:
 - **Ejecución de agentes reales.** Solo `fake` implementa
   `ExecutableAgentAdapter`; los cuatro CLI siguen limitados a metadatos y
   diagnóstico hasta la fase 5.
-- Gestor de worktrees. Todas las asignaciones comparten hoy el mismo checkout.
 - Planificador y orquestador multiagente.
+- Fusión de ramas y detección de conflictos. El workspace de integración se
+  prepara vacío; `commit`, `merge` y `detect_conflicts` llegan en la fase 7.
 - Motor de verificación. El **modelo** `VerificationSuite` existe porque `init`
   genera el archivo, y `VerificationEvidence` está en cada checkpoint, siempre
   vacía, para que el formato no cambie cuando la fase 7 lo rellene.
@@ -440,3 +473,5 @@ toque, no como huecos vacíos:
 | [0005](adr/0005-dotnet-conpty-host.md) | Host PTY en .NET sobre ConPTY |
 | [0006](adr/0006-event-log-and-state-projection.md) | `events.jsonl` canónico, `state.yaml` proyección |
 | [0007](adr/0007-executable-agent-adapter.md) | `AgentAdapter` vs `ExecutableAgentAdapter` |
+| [0008](adr/0008-git-worktrees-as-isolation-boundary.md) | Worktrees como frontera de aislamiento |
+| [0009](adr/0009-assignment-and-workspace-lifecycles.md) | Asignación y workspace, ciclos distintos |

@@ -18,6 +18,7 @@ __all__ = [
     "EXECUTION_PREFIX",
     "TASK_PREFIX",
     "TOKEN_ALPHABET",
+    "WORKSPACE_PREFIX",
     "IdGenerator",
     "SecretsIdGenerator",
     "SequentialIdGenerator",
@@ -27,6 +28,7 @@ TASK_PREFIX = "FM"
 ASSIGNMENT_PREFIX = "ASG"
 CHECKPOINT_PREFIX = "CP"
 EXECUTION_PREFIX = "EXE"
+WORKSPACE_PREFIX = "WS"
 
 #: Crockford-style base32: no I, L, O or U, so ids survive being read aloud or
 #: retyped from a terminal without ambiguity.
@@ -69,6 +71,15 @@ class IdGenerator(ABC):
     def new_execution_id(self) -> str:
         """Build ``EXE-XXXXXXXX``."""
         return f"{EXECUTION_PREFIX}-{self.token()}"
+
+    def new_workspace_id(self) -> str:
+        """Build ``WS-XXXXXXXX``.
+
+        A workspace is identified by this, never by its path or branch name:
+        both are derived from it, and both can be moved or renamed outside
+        FlowMarshal.
+        """
+        return f"{WORKSPACE_PREFIX}-{self.token()}"
 
 
 class SecretsIdGenerator(IdGenerator):

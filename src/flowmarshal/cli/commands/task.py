@@ -7,6 +7,7 @@ from typing import Annotated
 
 import typer
 
+from flowmarshal.application.create_assignment import CreateAssignmentService
 from flowmarshal.application.create_task import CreateTaskService, NewTaskRequest
 from flowmarshal.application.queries import ListTasksService, ShowTaskService
 from flowmarshal.application.rebuild_state import RebuildTaskStateService
@@ -15,10 +16,13 @@ from flowmarshal.cli.context import build_context, handled_errors
 from flowmarshal.ui.console import build_console
 from flowmarshal.ui.task_tables import (
     render_rebuild,
-    render_started_assignment,
     render_task_created,
     render_task_list,
     render_task_view,
+)
+from flowmarshal.ui.workspace_tables import (
+    render_assignment_created,
+    render_started_in_workspace,
 )
 
 __all__ = ["task_app"]
@@ -108,26 +112,72 @@ def show(
     render_task_view(console, view)
 
 
+@task_app.command("assign")
+def assign(
+    task_id: Annotated[str, typer.Argument(help="Task to add an assignment to.")],
+    agent: Annotated[
+        str,
+        typer.Option("--agent", help="Agent to assign. Only 'fake' is executable in this phase."),
+    ] = "fake",
+) -> None:
+    """Declare an assignment without starting anything.
+
+    It lands in ``PENDING``: no worktree yet, no agent running. Prepare its
+    workspace next, then start it. Splitting the steps is what lets several
+    assignments be laid out before any agent moves.
+    """
+    console = build_console()
+
+    with handled_errors(console):
+        context = build_context()
+        assignment = asyncio.run(CreateAssignmentService(context.services).execute(task_id, agent))
+
+    render_assignment_created(console, assignment)
+
+
 @task_app.command("start")
 def start(
     task_id: Annotated[str, typer.Argument(help="Task to work on.")],
     agent: Annotated[
-        str,
-        typer.Option("--agent", help="Agent to run. Only 'fake' is executable in this phase."),
-    ] = "fake",
+        str | None,
+        typer.Option("--agent", help="Create, prepare and start in one step."),
+    ] = None,
+    assignment: Annotated[
+        str | None,
+        typer.Option("--assignment", "-a", help="Start an assignment whose workspace is ready."),
+    ] = None,
 ) -> None:
-    """Start a new assignment under an agent.
+    """Start an agent inside its isolated worktree.
+
+    Two forms, and they may not be combined:
+
+    * ``--assignment`` starts an existing assignment whose workspace is READY.
+    * ``--agent`` is the convenience path kept from phase 2: it creates the
+      assignment, prepares its workspace and starts it.
 
     The agent is started before anything is recorded, so a failure to launch it
     leaves no event claiming otherwise.
     """
     console = build_console()
 
+    if agent is not None and assignment is not None:
+        console.print(
+            "[bold red]Error:[/] --agent and --assignment cannot be combined. "
+            "Use --assignment to start an existing assignment, or --agent to create, "
+            "prepare and start a new one."
+        )
+        raise typer.Exit(2)
+
     with handled_errors(console):
         context = build_context()
-        started = asyncio.run(StartAssignmentService(context.services).execute(task_id, agent))
+        service = StartAssignmentService(context.services, paths=context.workspace_paths)
+        started = asyncio.run(
+            service.start_existing(task_id, assignment)
+            if assignment is not None
+            else service.execute(task_id, agent or "fake")
+        )
 
-    render_started_assignment(console, started)
+    render_started_in_workspace(console, started)
 
 
 @task_app.command("rebuild-state")

@@ -1,6 +1,6 @@
 # FlowMarshal — Guía maestra del proyecto
 
-> **Estado del proyecto: fases 1 y 2 completadas.**
+> **Estado del proyecto: fases 1, 2 y 3 completadas.**
 >
 > **Fase 1:** `--version`, `doctor`, `init`, `config show`, `agent list`,
 > `agent probe`, las abstracciones `ProcessRunner`, `AgentAdapter`,
@@ -12,18 +12,25 @@
 > fuente canónica, `state.yaml` como proyección reconstruible, checkpoints con
 > evidencia Git real y relevo manual entre agentes falsos.
 >
+> **Fase 3:** `task assign`, `workspace prepare`, `prepare-integration`, `list`,
+> `show`, `remove` y `reconcile`. Cada línea de trabajo obtiene su propia rama y
+> su propio Git worktree, creado desde el commit base registrado. El checkout
+> del usuario no se modifica nunca; un relevo reutiliza el mismo worktree.
+>
 > **Importante:** todavía **no se ejecutan** `claude`, `codex`, `agent` ni
 > `agy`. El único agente ejecutable es el interno `fake` (ADR-0007). La
 > ejecución real llega en la fase 5.
 >
-> No implementado: worktrees, planificación, ejecución multiagente, PTY
-> interactivo, integración, verificación y Docker Compose. Consulta
+> No implementado: planificación, ejecución multiagente gestionada, PTY
+> interactivo, integración de ramas, verificación y Docker Compose. Consulta
 > [`docs/backlog.md`](docs/backlog.md).
 >
 > Este documento describe el producto **completo**, no solo lo ya construido.
 > Para el diseño de lo implementado:
 > [`docs/architecture.md`](docs/architecture.md),
-> [`docs/task-lifecycle.md`](docs/task-lifecycle.md) y
+> [`docs/task-lifecycle.md`](docs/task-lifecycle.md),
+> [`docs/workspace-lifecycle.md`](docs/workspace-lifecycle.md),
+> [`docs/worktree-safety.md`](docs/worktree-safety.md) y
 > [`docs/checkpoint-format.md`](docs/checkpoint-format.md).
 
 ## 1. Resumen

@@ -24,6 +24,7 @@ __all__ = [
     "ProjectSettings",
     "PtySettings",
     "StorageSettings",
+    "WorkspaceSettings",
     "default_agent_settings",
 ]
 
@@ -107,6 +108,35 @@ class PtySettings(BaseModel):
         return value
 
 
+class WorkspaceSettings(BaseModel):
+    """Where isolated worktrees are created, and how long their paths may be."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    root: Path | None = None
+    """Worktree root. ``None`` uses ``<storage.root>\\w``.
+
+    Configurable because the default sits under ``%LOCALAPPDATA%``, and on a
+    machine with deeply nested projects a shorter root (``D:\\w``) can be the
+    difference between a usable worktree and one that breaks at MAX_PATH.
+    """
+
+    path_warning_threshold: int = Field(default=200, gt=0)
+    """Longest worktree path FlowMarshal will create.
+
+    Windows caps most paths at 260 characters and the project's own files nest
+    below this one, so the default leaves 60 characters of headroom. Raise it
+    only if long paths are enabled on the machine.
+    """
+
+    @field_validator("root", mode="before")
+    @classmethod
+    def _expand(cls, value: object) -> object:
+        if isinstance(value, str | Path):
+            return expand_path(value)
+        return value
+
+
 class ProcessSettings(BaseModel):
     """Defaults applied to externally launched commands."""
 
@@ -141,6 +171,7 @@ class FlowMarshalConfig(BaseModel):
     agents: dict[str, AgentSettings] = Field(default_factory=default_agent_settings)
     defaults: DefaultsSettings = Field(default_factory=DefaultsSettings)
     storage: StorageSettings = Field(default_factory=StorageSettings)
+    workspace: WorkspaceSettings = Field(default_factory=WorkspaceSettings)
     pty: PtySettings = Field(default_factory=PtySettings)
     processes: ProcessSettings = Field(default_factory=ProcessSettings)
 

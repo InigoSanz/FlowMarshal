@@ -10,11 +10,17 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from flowmarshal.domain.git import GitClient, GitFileChange, GitRepositoryInfo
+from flowmarshal.domain.git import (
+    GitClient,
+    GitFileChange,
+    GitRepositoryInfo,
+    GitWorktree,
+    GitWorktreeRemovalResult,
+)
 from flowmarshal.domain.process import ProcessOutcome, ProcessRequest, ProcessResult, ProcessRunner
-from flowmarshal.errors import CheckpointError
+from flowmarshal.errors import CheckpointError, GitCommandError
 
-__all__ = ["GitCliClient", "parse_porcelain_z"]
+__all__ = ["GitCliClient", "parse_porcelain_z", "parse_worktree_porcelain"]
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +33,10 @@ _RENAME_LIKE = frozenset({"R", "C"})
 #: Diffs can be far larger than a status listing, and a slow disk or a huge
 #: working tree should not abort a checkpoint.
 _DIFF_TIMEOUT_SECONDS = 120.0
+
+#: Creating a worktree copies a whole checkout; on a large repository or a
+#: network share that is far slower than a status query.
+_WORKTREE_TIMEOUT_SECONDS = 300.0
 
 
 class GitCliClient(GitClient):
@@ -166,12 +176,103 @@ class GitCliClient(GitClient):
             return 0
         return sum(1 for line in result.stdout.splitlines() if line.strip())
 
-    async def _git(self, arguments: list[str], *, cwd: Path | None = None) -> ProcessResult:
+    # -- refs -------------------------------------------------------------- #
+
+    async def is_valid_branch_name(self, name: str) -> bool:
+        if not name or name != name.strip():
+            return False
+        result = await self._git(["check-ref-format", "--branch", name])
+        return result.succeeded
+
+    async def resolve_commit(self, cwd: Path, revision: str) -> str | None:
+        # ^{commit} makes git refuse a tag or tree that merely resolves.
+        result = await self._git(
+            ["rev-parse", "--verify", "--quiet", f"{revision}^{{commit}}"], cwd=cwd
+        )
+        if not result.succeeded:
+            return None
+        return result.first_stdout_line() or None
+
+    async def branch_exists(self, cwd: Path, branch: str) -> bool:
+        result = await self._git(
+            ["show-ref", "--verify", "--quiet", f"refs/heads/{branch}"], cwd=cwd
+        )
+        return result.succeeded
+
+    async def delete_branch(self, cwd: Path, branch: str) -> None:
+        # --delete, never --delete --force: git refuses to drop a branch whose
+        # commits are not merged anywhere, and that refusal is a feature.
+        result = await self._git(["branch", "--delete", branch], cwd=cwd)
+        if not result.succeeded:
+            raise GitCommandError(f"branch --delete {branch}", _describe_failure(result), cwd=cwd)
+
+    # -- worktrees --------------------------------------------------------- #
+
+    async def add_worktree(self, cwd: Path, *, path: Path, branch: str, base_commit: str) -> None:
+        result = await self._git(
+            ["worktree", "add", "-b", branch, str(path), base_commit],
+            cwd=cwd,
+            timeout_seconds=_WORKTREE_TIMEOUT_SECONDS,
+        )
+        if not result.succeeded:
+            raise GitCommandError(
+                f"worktree add -b {branch} <path> {base_commit[:12]}",
+                _describe_failure(result),
+                cwd=cwd,
+            )
+
+    async def list_worktrees(self, cwd: Path) -> tuple[GitWorktree, ...]:
+        result = await self._git(["worktree", "list", "--porcelain", "-z"], cwd=cwd)
+        if not result.succeeded:
+            # -z arrived in git 2.36. Older builds still speak plain porcelain.
+            logger.debug("'worktree list -z' failed; retrying without it")
+            result = await self._git(["worktree", "list", "--porcelain"], cwd=cwd)
+            if not result.succeeded:
+                raise GitCommandError(
+                    "worktree list --porcelain", _describe_failure(result), cwd=cwd
+                )
+        return parse_worktree_porcelain(result.stdout)
+
+    async def remove_worktree(
+        self, cwd: Path, path: Path, *, force: bool = False
+    ) -> GitWorktreeRemovalResult:
+        arguments = ["worktree", "remove"]
+        if force:
+            arguments.append("--force")
+        arguments.append(str(path))
+
+        result = await self._git(arguments, cwd=cwd, timeout_seconds=_WORKTREE_TIMEOUT_SECONDS)
+        if not result.succeeded:
+            raise GitCommandError(
+                f"worktree remove{' --force' if force else ''} <path>",
+                _describe_failure(result),
+                cwd=cwd,
+            )
+        return GitWorktreeRemovalResult(
+            path=path,
+            removed=True,
+            forced=force,
+            detail=result.first_stdout_line() or result.first_stderr_line(),
+        )
+
+    async def prune_worktrees(self, cwd: Path) -> int:
+        result = await self._git(["worktree", "prune", "--verbose"], cwd=cwd)
+        if not result.succeeded:
+            raise GitCommandError("worktree prune", _describe_failure(result), cwd=cwd)
+        return sum(1 for line in result.stdout.splitlines() if line.strip())
+
+    async def _git(
+        self,
+        arguments: list[str],
+        *,
+        cwd: Path | None = None,
+        timeout_seconds: float | None = None,
+    ) -> ProcessResult:
         return await self._runner.run(
             ProcessRequest(
                 command=[self._executable, *arguments],
                 cwd=cwd,
-                timeout_seconds=self._timeout_seconds,
+                timeout_seconds=timeout_seconds or self._timeout_seconds,
             )
         )
 
@@ -186,6 +287,72 @@ def _describe_failure(result: ProcessResult) -> str:
         return f"could not be started ({result.detail})"
     detail = result.first_stderr_line() or "no output"
     return f"exited with {result.exit_code}: {detail}"
+
+
+def parse_worktree_porcelain(payload: str) -> tuple[GitWorktree, ...]:
+    """Parse ``git worktree list --porcelain``, with or without ``-z``.
+
+    Both forms emit the same attribute lines; ``-z`` terminates each with a NUL
+    instead of a newline and separates records with an extra NUL. Handling both
+    means an older git still works, and the human-readable listing is never
+    parsed at all - its columns are aligned for reading, not for machines.
+
+    A record looks like::
+
+        worktree /path/to/checkout
+        HEAD 716e9d2...
+        branch refs/heads/main
+
+    ``bare``, ``detached``, ``locked`` and ``prunable`` appear as bare flags.
+    """
+    if not payload.strip("\0 \r\n\t"):
+        return ()
+
+    separator = "\0" if "\0" in payload else "\n"
+    worktrees: list[GitWorktree] = []
+    current: dict[str, str | bool] = {}
+
+    def flush() -> None:
+        if current:
+            worktrees.append(_build_worktree(current))
+            current.clear()
+
+    for raw in payload.split(separator):
+        line = raw.strip("\r\n")
+        if not line:
+            # Blank attribute means end of record in both forms.
+            flush()
+            continue
+
+        key, _, value = line.partition(" ")
+        if key == "worktree":
+            # A new record starts here even when the separator was swallowed.
+            flush()
+            current["worktree"] = value
+        elif value:
+            current[key] = value
+        else:
+            current[key] = True
+
+    flush()
+    return tuple(worktrees)
+
+
+def _build_worktree(record: dict[str, str | bool]) -> GitWorktree:
+    path = record.get("worktree")
+    head = record.get("HEAD")
+    branch = record.get("branch")
+
+    return GitWorktree(
+        path=Path(str(path)) if isinstance(path, str) else Path(),
+        head=head if isinstance(head, str) else None,
+        # git reports the full ref; the short name is what users and policy use.
+        branch=str(branch).removeprefix("refs/heads/") if isinstance(branch, str) else None,
+        is_bare=bool(record.get("bare", False)),
+        is_detached=bool(record.get("detached", False)),
+        is_locked="locked" in record,
+        is_prunable="prunable" in record,
+    )
 
 
 def parse_porcelain_z(payload: str) -> tuple[GitFileChange, ...]:

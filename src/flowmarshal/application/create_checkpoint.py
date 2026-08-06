@@ -18,7 +18,12 @@ from flowmarshal.domain.checkpoints import (
 )
 from flowmarshal.domain.events import CheckpointCreatedPayload
 from flowmarshal.domain.tasks import TaskSpec, TaskState
-from flowmarshal.errors import AssignmentNotFoundError, AssignmentNotTransferableError
+from flowmarshal.domain.workspaces import Workspace
+from flowmarshal.errors import (
+    AssignmentNotFoundError,
+    AssignmentNotTransferableError,
+    CheckpointError,
+)
 
 __all__ = ["CapturedCheckpoint", "CreateCheckpointService"]
 
@@ -61,21 +66,40 @@ class CreateCheckpointService:
         spec = await services.repository.load_spec(task_id)
         state = await services.project(task_id)
         assignment = _require_assignment(state, task_id, assignment_id)
+        workspace = state.workspace_for(assignment_id)
 
-        return await self.capture(spec, assignment)
+        if workspace is not None and workspace.is_removed:
+            raise CheckpointError(
+                f"The workspace of assignment {assignment_id} ({workspace.id}) has been "
+                f"removed, so there is nothing left to capture evidence from."
+            )
 
-    async def capture(self, spec: TaskSpec, assignment: Assignment) -> CapturedCheckpoint:
+        return await self.capture(spec, assignment, workspace=workspace)
+
+    async def capture(
+        self,
+        spec: TaskSpec,
+        assignment: Assignment,
+        *,
+        workspace: Workspace | None = None,
+    ) -> CapturedCheckpoint:
         """Capture a checkpoint for an assignment that has already been validated.
 
         Shared with the handoff use case so both produce byte-identical
         checkpoints from the same code path.
+
+        Evidence comes from the assignment's **worktree**, not from the main
+        checkout: capturing the user's own working tree would describe the wrong
+        changes entirely. Assignments created before phase 3 have no workspace
+        and still fall back to the repository root.
         """
         services = self._services
         adapter = services.executable_agent(assignment.agent_id)
-        execution = execution_from_assignment(assignment, spec.repository.root)
+        source = workspace.worktree_path if workspace else spec.repository.root
+        execution = execution_from_assignment(assignment, source)
 
         contribution = await adapter.create_checkpoint_contribution(execution)
-        captured = await self._collector.collect(spec.repository.root)
+        captured = await self._collector.collect(source)
 
         manifest = CheckpointManifest(
             checkpoint_id=services.ids.new_checkpoint_id(),
@@ -83,6 +107,9 @@ class CreateCheckpointService:
             assignment_id=assignment.assignment_id,
             agent_id=assignment.agent_id,
             created_at=services.clock.now(),
+            workspace_id=workspace.id if workspace else None,
+            worktree_path=workspace.worktree_path if workspace else None,
+            branch_name=workspace.branch_name if workspace else None,
             git=captured.evidence,
             contribution=contribution,
             verification=VerificationEvidence(),

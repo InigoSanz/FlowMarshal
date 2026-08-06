@@ -16,11 +16,14 @@ from flowmarshal.application.rebuild_state import RebuildOutcome
 from flowmarshal.application.start_assignment import StartedAssignment
 from flowmarshal.domain.assignments import AssignmentStatus
 from flowmarshal.domain.events import (
+    AssignmentCreatedEvent,
     AssignmentStartedEvent,
     CheckpointCreatedEvent,
     TaskCreatedEvent,
     TaskEvent,
     TaskStatusChangedEvent,
+    WorkspacePreparedEvent,
+    WorkspaceRemovedEvent,
 )
 from flowmarshal.domain.execution import HandoffResult
 from flowmarshal.domain.tasks import TaskStatus
@@ -313,9 +316,37 @@ def _summarise_event(event: TaskEvent) -> str:
         reason = f" - {event.payload.reason}" if event.payload.reason else ""
         return f"{event.payload.previous.value} -> {event.payload.current.value}{reason}"
 
+    if isinstance(event, AssignmentCreatedEvent):
+        declared = event.payload
+        origin = (
+            f", continuing {declared.predecessor_assignment_id}"
+            if declared.predecessor_assignment_id
+            else ""
+        )
+        return f"{declared.assignment_id} assigned to {declared.agent_id}{origin}"
+
     if isinstance(event, AssignmentStartedEvent):
         started = event.payload
-        return f"{started.assignment_id} on {started.agent_id} (execution {started.execution_id})"
+        where = f" in {started.workspace_id}" if started.workspace_id else ""
+        return (
+            f"{started.assignment_id} on {started.agent_id} "
+            f"(execution {started.execution_id}){where}"
+        )
+
+    if isinstance(event, WorkspacePreparedEvent):
+        prepared = event.payload
+        owner = prepared.assignment_id or prepared.kind.value.lower()
+        return (
+            f"{prepared.workspace_id} for {owner} on {prepared.branch_name} "
+            f"from {prepared.base_commit[:8]}"
+        )
+
+    if isinstance(event, WorkspaceRemovedEvent):
+        gone = event.payload
+        branch = "branch deleted" if gone.branch_deleted else f"branch {gone.branch_name} kept"
+        forced = ", forced" if gone.forced else ""
+        reason = f' - "{gone.reason}"' if gone.reason else ""
+        return f"{gone.workspace_id} removed, {branch}{forced}{reason}"
 
     if isinstance(event, CheckpointCreatedEvent):
         created = event.payload

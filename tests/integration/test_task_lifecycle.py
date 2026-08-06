@@ -31,6 +31,7 @@ from flowmarshal.errors import (
     NotAGitRepositoryError,
     TaskNotFoundError,
     UnknownAgentError,
+    WorkspaceError,
 )
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
@@ -72,6 +73,18 @@ async def create_task(services, repository: Path, **overrides: object):
 
 async def start(services, task_id: str, agent: str = "fake"):
     return await StartAssignmentService(services).execute(task_id, agent)
+
+
+async def worktree_of(services, task_id: str, assignment_id: str) -> Path:
+    """Where an assignment's agent actually works.
+
+    From phase 3 this is an isolated worktree, never the main checkout, so a
+    test that wants the agent to see a change must make it here.
+    """
+    state = await services.project(task_id)
+    workspace = state.workspace_for(assignment_id)
+    assert workspace is not None, "the assignment has no workspace"
+    return workspace.worktree_path
 
 
 # --------------------------------------------------------------------------- #
@@ -196,7 +209,8 @@ async def test_starting_an_assignment_activates_the_task(services, git_repositor
     assert str(git_repository) in briefing
 
 
-async def test_starting_records_two_events(services, git_repository) -> None:
+async def test_starting_records_the_full_lifecycle(services, git_repository) -> None:
+    """``--agent`` is a convenience path over three explicit steps."""
     created = await create_task(services, git_repository)
     await start(services, created.spec.id)
 
@@ -204,6 +218,8 @@ async def test_starting_records_two_events(services, git_repository) -> None:
 
     assert [item.event_type for item in events] == [
         EventType.TASK_CREATED,
+        EventType.ASSIGNMENT_CREATED,
+        EventType.WORKSPACE_PREPARED,
         EventType.TASK_STATUS_CHANGED,
         EventType.ASSIGNMENT_STARTED,
     ]
@@ -244,7 +260,8 @@ async def test_an_unknown_task_is_refused(services) -> None:
         await start(services, "FM-20260806-99999999")
 
 
-async def test_a_failing_agent_records_nothing(services_factory, git_client, git_repository):
+async def test_a_failing_agent_records_no_start(services_factory, git_client, git_repository):
+    """The assignment and its workspace survive; only the start is not recorded."""
     services = services_factory(git_client, agent=FakeAgentAdapter(start_failure="quota reached"))
     created = await create_task(services, git_repository)
 
@@ -252,7 +269,12 @@ async def test_a_failing_agent_records_nothing(services_factory, git_client, git
         await start(services, created.spec.id)
 
     events = await services.read_events(created.spec.id)
-    assert [item.event_type for item in events] == [EventType.TASK_CREATED]
+    assert not any(item.event_type is EventType.ASSIGNMENT_STARTED for item in events)
+
+    state = await services.project(created.spec.id)
+    assert len(state.assignments) == 1
+    assert state.assignments[0].status is AssignmentStatus.READY
+    assert state.assignments[0].workspace_id is not None
 
 
 # --------------------------------------------------------------------------- #
@@ -260,16 +282,25 @@ async def test_a_failing_agent_records_nothing(services_factory, git_client, git
 # --------------------------------------------------------------------------- #
 
 
-async def test_checkpoint_on_a_clean_repository(services, git_repository) -> None:
+async def test_checkpoint_on_a_clean_workspace(services, git_repository) -> None:
     created = await create_task(services, git_repository)
     started = await start(services, created.spec.id)
+    workspace = started.workspace
+    assert workspace is not None
 
     captured = await CreateCheckpointService(services).execute(
         created.spec.id, started.assignment.assignment_id
     )
 
     manifest = captured.checkpoint.manifest
-    assert manifest.git.branch == "main"
+    # Evidence comes from the isolated worktree, on its own branch.
+    assert manifest.workspace_id == workspace.id
+    assert manifest.worktree_path == workspace.worktree_path
+    assert manifest.branch_name == workspace.branch_name
+    assert manifest.git.branch == workspace.branch_name
+    assert manifest.git.branch != "main"
+    assert manifest.git.repository_root == workspace.worktree_path
+
     assert manifest.git.has_commits
     assert not manifest.git.is_detached
     assert manifest.git.changes == []
@@ -278,7 +309,6 @@ async def test_checkpoint_on_a_clean_repository(services, git_repository) -> Non
     assert manifest.staged_patch is None
     assert manifest.contribution.agent_id == "fake"
     assert manifest.verification.results == []
-    assert not manifest.verification.ran
 
     assert (captured.checkpoint.directory / "checkpoint.yaml").is_file()
     assert not (captured.checkpoint.directory / "working.patch").exists()
@@ -287,13 +317,16 @@ async def test_checkpoint_on_a_clean_repository(services, git_repository) -> Non
 async def test_checkpoint_captures_modified_staged_and_untracked_files(
     services, run_git, git_repository
 ) -> None:
-    (git_repository / "README.md").write_text("# changed\n", encoding="utf-8")
-    (git_repository / SPACED_NAME).write_text("staged content\n", encoding="utf-8")
-    await run_git(git_repository, "add", SPACED_NAME)
-    (git_repository / NON_ASCII_NAME).write_text("untracked\n", encoding="utf-8")
-
     created = await create_task(services, git_repository)
     started = await start(services, created.spec.id)
+
+    # Changes are made where the agent works, not in the user's checkout.
+    worktree = await worktree_of(services, created.spec.id, started.assignment.assignment_id)
+    (worktree / "README.md").write_text("# changed\n", encoding="utf-8")
+    (worktree / SPACED_NAME).write_text("staged content\n", encoding="utf-8")
+    await run_git(worktree, "add", SPACED_NAME)
+    (worktree / NON_ASCII_NAME).write_text("untracked\n", encoding="utf-8")
+
     captured = await CreateCheckpointService(services).execute(
         created.spec.id, started.assignment.assignment_id
     )
@@ -317,9 +350,10 @@ async def test_checkpoint_captures_modified_staged_and_untracked_files(
 
 
 async def test_checkpoint_stores_patches_outside_the_manifest(services, git_repository) -> None:
-    (git_repository / "README.md").write_text("# changed\n", encoding="utf-8")
     created = await create_task(services, git_repository)
     started = await start(services, created.spec.id)
+    worktree = await worktree_of(services, created.spec.id, started.assignment.assignment_id)
+    (worktree / "README.md").write_text("# changed\n", encoding="utf-8")
 
     captured = await CreateCheckpointService(services).execute(
         created.spec.id, started.assignment.assignment_id
@@ -334,27 +368,29 @@ async def test_checkpoint_stores_patches_outside_the_manifest(services, git_repo
     assert reloaded == captured.checkpoint.manifest
 
 
-async def test_checkpoint_in_a_repository_without_commits(services, empty_repository) -> None:
-    (empty_repository / "nuevo.txt").write_text("hola\n", encoding="utf-8")
+async def test_a_repository_without_commits_cannot_be_given_a_workspace(
+    services, empty_repository
+) -> None:
+    """A worktree needs a commit to branch from. The refusal says so."""
     created = await create_task(services, empty_repository)
-    started = await start(services, created.spec.id)
+    assert created.spec.repository.base_commit is None
 
-    captured = await CreateCheckpointService(services).execute(
-        created.spec.id, started.assignment.assignment_id
-    )
+    with pytest.raises(WorkspaceError) as excinfo:
+        await start(services, created.spec.id)
 
-    git = captured.checkpoint.manifest.git
-    assert not git.has_commits
-    assert git.head_commit is None
-    assert git.branch == "main"
-    assert "nuevo.txt" in git.untracked_files
+    assert "no commits" in str(excinfo.value)
+    assert "still PENDING" in str(excinfo.value)
+
+    state = await services.project(created.spec.id)
+    assert state.assignments[0].status is AssignmentStatus.PENDING
 
 
-async def test_checkpoint_on_a_detached_head(services, run_git, git_repository) -> None:
-    head = (await run_git(git_repository, "rev-parse", "HEAD")).strip()
+async def test_checkpoint_on_a_detached_worktree_head(services, run_git, git_repository) -> None:
     created = await create_task(services, git_repository)
     started = await start(services, created.spec.id)
-    await run_git(git_repository, "checkout", "--detach", head)
+    worktree = await worktree_of(services, created.spec.id, started.assignment.assignment_id)
+    head = (await run_git(worktree, "rev-parse", "HEAD")).strip()
+    await run_git(worktree, "checkout", "--detach", head)
 
     captured = await CreateCheckpointService(services).execute(
         created.spec.id, started.assignment.assignment_id
@@ -364,6 +400,21 @@ async def test_checkpoint_on_a_detached_head(services, run_git, git_repository) 
     assert git.is_detached
     assert git.branch is None
     assert git.head_commit == head
+
+
+async def test_the_main_checkout_is_never_modified(services, run_git, git_repository) -> None:
+    created = await create_task(services, git_repository)
+    started = await start(services, created.spec.id)
+    worktree = await worktree_of(services, created.spec.id, started.assignment.assignment_id)
+    (worktree / "solo en el worktree.txt").write_text("x\n", encoding="utf-8")
+
+    await CreateCheckpointService(services).execute(
+        created.spec.id, started.assignment.assignment_id
+    )
+
+    assert (await run_git(git_repository, "status", "--porcelain")).strip() == ""
+    assert (await run_git(git_repository, "branch", "--show-current")).strip() == "main"
+    assert not (git_repository / "solo en el worktree.txt").exists()
 
 
 async def test_checkpoint_records_an_event_and_updates_the_projection(
@@ -465,9 +516,10 @@ async def test_handoff_writes_a_briefing_for_the_incoming_agent(
     two_agent_services, git_repository
 ) -> None:
     services = two_agent_services
-    (git_repository / "README.md").write_text("# changed\n", encoding="utf-8")
     created = await create_task(services, git_repository)
     started = await start(services, created.spec.id)
+    worktree = await worktree_of(services, created.spec.id, started.assignment.assignment_id)
+    (worktree / "README.md").write_text("# changed\n", encoding="utf-8")
 
     result = await HandoffService(services).execute(
         created.spec.id,
@@ -737,7 +789,7 @@ async def test_show_task_assembles_the_full_view(services, git_repository) -> No
 
     assert view.spec.id == created.spec.id
     assert view.state.status is TaskStatus.ACTIVE
-    assert len(view.events) == 4
+    assert len(view.events) == 6
     assert view.latest_checkpoint is not None
     assert not view.cache_is_stale
     assert view.paths.task_file.is_file()
@@ -756,7 +808,7 @@ async def test_logs_filter_by_type_and_agent(two_agent_services, git_repository)
     reader = ReadEventsService(services)
 
     everything = await reader.execute(created.spec.id)
-    assert len(everything) == 5
+    assert len(everything) == 7
 
     checkpoints = await reader.execute(created.spec.id, event_type=EventType.CHECKPOINT_CREATED)
     assert len(checkpoints) == 1
@@ -765,4 +817,4 @@ async def test_logs_filter_by_type_and_agent(two_agent_services, git_repository)
     assert [item.event_type for item in by_agent] == [EventType.HANDOFF_COMPLETED]
 
     limited = await reader.execute(created.spec.id, limit=2)
-    assert [item.sequence for item in limited] == [4, 5]
+    assert [item.sequence for item in limited] == [6, 7]
