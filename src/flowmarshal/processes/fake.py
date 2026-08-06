@@ -45,11 +45,17 @@ class FakeProcessRunner(ProcessRunner):
         *,
         stdout: str = "",
         stderr: str = "",
+        stdout_bytes: bytes = b"",
+        stderr_bytes: bytes = b"",
         exit_code: int = 0,
         outcome: ProcessOutcome = ProcessOutcome.COMPLETED,
         detail: str = "",
     ) -> None:
-        """Register the result for a command or command prefix."""
+        """Register the result for a command or command prefix.
+
+        ``stdout_bytes`` mirrors the runner's ``binary_output`` mode, used by
+        the git diff capture.
+        """
         key = tuple(command)
         self._responses[key] = ProcessResult(
             command=key,
@@ -58,6 +64,8 @@ class FakeProcessRunner(ProcessRunner):
             stdout=stdout,
             stderr=stderr,
             detail=detail,
+            stdout_bytes=stdout_bytes,
+            stderr_bytes=stderr_bytes,
         )
 
     def register_missing(self, executable: str) -> None:
@@ -95,6 +103,8 @@ class FakeProcessRunner(ProcessRunner):
             stdout=match.stdout,
             stderr=match.stderr,
             detail=match.detail,
+            stdout_bytes=match.stdout_bytes,
+            stderr_bytes=match.stderr_bytes,
         )
 
     def _lookup(self, command: tuple[str, ...]) -> ProcessResult | None:

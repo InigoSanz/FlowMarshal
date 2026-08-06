@@ -15,9 +15,14 @@ equipo:
 FlowMarshal **no** usa las API de los proveedores ni gestiona sus tokens. Ejecuta
 los comandos locales con las sesiones y suscripciones que ya tienes.
 
-> **Estado: fase 1.** Esta versión establece la base técnica: diagnóstico,
-> configuración, registro de agentes y ejecución de procesos. Todavía no hay
-> ejecución multiagente, worktrees, relevo ni sesión interactiva PTY. Consulta
+> **Estado: fase 2.** A la base técnica de la fase 1 (diagnóstico,
+> configuración, registro de agentes, ejecución de procesos) se suma el ciclo de
+> vida de tareas: contratos, eventos append-only, proyección de estado,
+> checkpoints con evidencia Git y relevo manual entre agentes.
+>
+> Todavía **no** se ejecutan `claude`, `codex`, `agent` ni `agy`: el único agente
+> ejecutable es el interno `fake`. Tampoco hay worktrees, ejecución paralela,
+> integración ni sesión interactiva PTY. Consulta
 > [`docs/backlog.md`](docs/backlog.md) para el plan por fases.
 
 ---
@@ -95,6 +100,28 @@ uv run flowmarshal agent probe codex
 uv run flowmarshal agent probe cursor
 uv run flowmarshal agent probe antigravity
 uv run flowmarshal agent probe fake
+
+# --- Ciclo de vida de tareas (fase 2) ---
+
+# Crear una tarea en el repositorio actual
+uv run flowmarshal task create "Implementar gestion de devoluciones"
+
+# Listar, inspeccionar y seguir
+uv run flowmarshal task list
+uv run flowmarshal task show FM-20260806-A1B2C3D4
+uv run flowmarshal status FM-20260806-A1B2C3D4
+uv run flowmarshal logs FM-20260806-A1B2C3D4
+
+# Arrancar una asignacion con el agente interno
+uv run flowmarshal task start FM-20260806-A1B2C3D4 --agent fake
+
+# Capturar evidencia y transferir el trabajo
+uv run flowmarshal checkpoint create FM-20260806-A1B2C3D4 --assignment ASG-7K3MQ9WZ
+uv run flowmarshal handoff FM-20260806-A1B2C3D4 --from-assignment ASG-7K3MQ9WZ --to-agent fake
+
+# Reconstruir o verificar la proyeccion
+uv run flowmarshal task rebuild-state FM-20260806-A1B2C3D4
+uv run flowmarshal task rebuild-state FM-20260806-A1B2C3D4 --check
 ```
 
 Añade `--verbose` a cualquier comando para activar logs de depuración:
@@ -269,6 +296,37 @@ configuración global.
 | --- | --- |
 | `FLOWMARSHAL_HOME` | Sustituye `%USERPROFILE%\.flowmarshal` como directorio de configuración global. |
 | `FLOWMARSHAL_CONFIG_FILE` | Sustituye la ruta completa del `config.yaml` global. |
+| `FLOWMARSHAL_STORAGE_ROOT` | Sustituye `%LOCALAPPDATA%\FlowMarshal` como raíz de datos (tareas, eventos, checkpoints). |
+
+> `FLOWMARSHAL_STORAGE_ROOT` no es solo una comodidad: en Windows,
+> `platformdirs` resuelve la carpeta de datos locales a través de la API Win32 y
+> **no** lee `%LOCALAPPDATA%`, así que cambiar esa variable no redirige nada.
+
+---
+
+## Ciclo de vida de tareas
+
+Cada tarea vive en su propio directorio bajo la raíz de datos:
+
+```text
+%LOCALAPPDATA%\FlowMarshal\tasks\FM-20260806-A1B2C3D4\
+├── task.yaml        contrato, inmutable tras crearse
+├── state.yaml       proyeccion, reconstruible en cualquier momento
+├── events.jsonl     historial canonico, append-only
+├── checkpoints\
+├── logs\
+└── prompts\
+```
+
+La regla que lo gobierna todo: **`events.jsonl` manda**. `state.yaml` es una
+caché derivada; si desaparece o discrepa, se regenera con
+`flowmarshal task rebuild-state`.
+
+Un relevo deja la asignación de origen en `HANDED_OFF` —nunca en `COMPLETED`, no
+terminó el trabajo, lo pasó— y crea la de destino en `READY`, sin arrancarla.
+
+Detalles completos en [`docs/task-lifecycle.md`](docs/task-lifecycle.md) y
+[`docs/checkpoint-format.md`](docs/checkpoint-format.md).
 
 ---
 
@@ -310,7 +368,9 @@ está disponible.
 | --- | --- |
 | [`PROJECT_GUIDE.md`](PROJECT_GUIDE.md) | Guía maestra del producto |
 | [`docs/architecture.md`](docs/architecture.md) | Capas, contratos y flujo de ejecución |
-| [`docs/backlog.md`](docs/backlog.md) | Fases 2 a 8 |
+| [`docs/task-lifecycle.md`](docs/task-lifecycle.md) | Tareas, eventos, estados y relevo |
+| [`docs/checkpoint-format.md`](docs/checkpoint-format.md) | Qué guarda un checkpoint y por qué |
+| [`docs/backlog.md`](docs/backlog.md) | Fases 3 a 8 |
 | [`docs/pty-host.md`](docs/pty-host.md) | Contrato del host PTY en .NET |
 | [`docs/adr/`](docs/adr/) | Decisiones de arquitectura |
 

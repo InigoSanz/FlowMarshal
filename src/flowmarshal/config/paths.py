@@ -67,8 +67,17 @@ def global_config_file(settings: RuntimeSettings | None = None) -> Path:
     return global_config_dir(resolved) / GLOBAL_CONFIG_FILENAME
 
 
-def default_storage_root() -> Path:
-    """Machine-local data root, ``%LOCALAPPDATA%\\FlowMarshal`` on Windows."""
+def default_storage_root(settings: RuntimeSettings | None = None) -> Path:
+    """Machine-local data root, ``%LOCALAPPDATA%\\FlowMarshal`` on Windows.
+
+    ``FLOWMARSHAL_STORAGE_ROOT`` overrides it. That override is not a
+    convenience: on Windows :mod:`platformdirs` asks the Win32 API for the
+    local app-data folder rather than reading ``%LOCALAPPDATA%``, so the
+    environment variable alone cannot redirect where tasks are written.
+    """
+    resolved = settings or RuntimeSettings()
+    if resolved.storage_root is not None:
+        return expand_path(resolved.storage_root)
     return Path(user_data_dir(_APP_NAME, appauthor=False, roaming=False))
 
 

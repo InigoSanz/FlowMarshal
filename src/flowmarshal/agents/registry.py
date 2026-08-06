@@ -16,6 +16,7 @@ from flowmarshal.agents.cursor import CursorAgentAdapter
 from flowmarshal.agents.fake import FakeAgentAdapter
 from flowmarshal.config.models import FlowMarshalConfig
 from flowmarshal.domain.agents import AgentAdapter, AgentId
+from flowmarshal.domain.clock import Clock
 from flowmarshal.domain.process import ProcessRunner
 from flowmarshal.errors import UnknownAgentError
 from flowmarshal.processes.executables import resolve_executable
@@ -79,11 +80,18 @@ def build_registry(
     runner: ProcessRunner,
     *,
     resolver: ExecutableResolver = resolve_executable,
+    clock: Clock | None = None,
 ) -> AgentRegistry:
     """Instantiate the adapters described by ``config``.
 
     Agents absent from the configuration are simply not registered, so a user
     who removes ``antigravity`` from their YAML stops seeing it everywhere.
+
+    Args:
+        config: Effective configuration.
+        runner: Process runner handed to the real adapters.
+        resolver: PATH lookup, overridable in tests.
+        clock: Timestamp source for the fake agent's executions.
     """
     adapters: list[AgentAdapter] = []
 
@@ -95,6 +103,6 @@ def build_registry(
 
     fake_settings = config.agent(AgentId.FAKE.value)
     if fake_settings is not None:
-        adapters.append(FakeAgentAdapter(fake_settings))
+        adapters.append(FakeAgentAdapter(fake_settings, clock=clock))
 
     return AgentRegistry(adapters)

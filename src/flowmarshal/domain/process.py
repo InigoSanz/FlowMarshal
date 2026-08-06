@@ -53,6 +53,15 @@ class ProcessRequest(BaseModel):
     timeout_seconds: float | None = Field(default=30.0, gt=0)
     capture_output: bool = True
 
+    binary_output: bool = False
+    """Keep stdout/stderr as raw bytes instead of decoding them.
+
+    Needed for ``git diff --binary``: decoding a patch and re-encoding it as
+    UTF-8 can change its bytes, and a patch whose bytes changed no longer
+    applies. When true, :attr:`ProcessResult.stdout` stays empty and
+    :attr:`ProcessResult.stdout_bytes` carries the payload.
+    """
+
     @field_validator("command")
     @classmethod
     def _reject_blank_arguments(cls, value: list[str]) -> list[str]:
@@ -79,6 +88,12 @@ class ProcessResult:
     duration_seconds: float = 0.0
     detail: str = ""
     """Human-readable context, used when the process never ran."""
+
+    stdout_bytes: bytes = b""
+    """Raw stdout, populated only when ``binary_output`` was requested."""
+
+    stderr_bytes: bytes = b""
+    """Raw stderr, populated only when ``binary_output`` was requested."""
 
     @property
     def succeeded(self) -> bool:

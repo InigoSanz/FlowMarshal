@@ -1,8 +1,8 @@
 # Backlog
 
-Fase 1 está completada. Este documento describe las siguientes fases, en orden
-de dependencia. Cada fase indica qué entrega, qué contratos nuevos introduce y
-cuándo se considera terminada.
+Las fases 1 y 2 están completadas. Este documento describe las siguientes, en
+orden de dependencia. Cada fase indica qué entrega, qué contratos nuevos
+introduce y cuándo se considera terminada.
 
 **Regla transversal:** ninguna fase se da por terminada sin `uv run pytest`,
 `uv run ruff check .`, `uv run ruff format --check .` y `uv run mypy src` en
@@ -19,45 +19,26 @@ Suite de pruebas sin invocar CLIs reales.
 
 ---
 
-## Fase 2 — Tareas y checkpoints
+## Fase 2 — Tareas y checkpoints (COMPLETADA)
 
-Convierte FlowMarshal en algo con memoria entre invocaciones.
+Comandos `task create/list/show/start/rebuild-state`, `status`, `logs`,
+`checkpoint create`, `handoff`. Contratos `EventStore`, `TaskRepository`,
+`CheckpointRepository`, `TaskProjector`, `Clock`, `IdGenerator` y
+`ExecutableAgentAdapter`. Historial append-only con secuencia y `fsync`,
+proyección reconstruible, checkpoints con evidencia Git real y relevo manual
+entre agentes falsos.
 
-**Entrega**
+Detalle: [`task-lifecycle.md`](task-lifecycle.md),
+[`checkpoint-format.md`](checkpoint-format.md),
+[ADR-0006](adr/0006-event-log-and-state-projection.md),
+[ADR-0007](adr/0007-executable-agent-adapter.md).
 
-```powershell
-flowmarshal task create "Implementar gestion de devoluciones"
-flowmarshal task list
-flowmarshal task show DEV-20260806-001
-flowmarshal status
-flowmarshal logs <agente> [--follow]
-flowmarshal checkpoint <agente>
-```
+**Aplazado a fases posteriores**, con decisión tomada y documentada:
 
-**Contratos nuevos**
-
-- `TaskRepository`: persistencia de tareas.
-- `EventLog`: escritura incremental en JSONL.
-- `CheckpointBuilder`: combina lo que dice el agente con lo que dice Git.
-
-**Modelo de tarea** (`task.yaml`): id, título, descripción, repositorio, rama
-base, criterios de aceptación, restricciones. Validado con Pydantic.
-
-**Estados**: `PENDING`, `READY`, `RUNNING`, `WAITING_FOR_USER`, `COMPLETED`,
-`FAILED`, `BLOCKED`, `BLOCKED_QUOTA`, `CANCELLED`.
-
-**Persistencia**: `%LOCALAPPDATA%\FlowMarshal\tasks\<id>\` con `task.yaml`,
-`state.yaml`, `events.jsonl`, `checkpoints/`, `prompts/`, `logs/`.
-
-**Terminada cuando**
-
-- Una tarea sobrevive a un reinicio de la terminal.
-- El relevo funciona entre dos `FakeAgentAdapter`.
-- Existe una primera integración real con **un** agente, en modo no interactivo.
-- Los eventos JSONL permiten reconstruir el historial.
-
-**Riesgo**: escrituras concurrentes en `events.jsonl` cuando la fase 5 ejecute
-agentes en paralelo. Decidir ya el mecanismo de append atómico.
+- Ejecución de los CLI reales → fase 5.
+- Arranque automático del destino de un relevo → fase 5.
+- Seguridad multiproceso al escribir el log → estrategia en ADR-0006.
+- Captura del contenido de archivos sin seguimiento → fase 3 (worktrees).
 
 ---
 
@@ -275,9 +256,20 @@ la versión desplegada.
 | # | Decisión | Cuándo hace falta |
 | --- | --- | --- |
 | 1 | Formato exacto del protocolo del PTY host (framing, versionado) | Fase 6 |
-| 2 | Momento de introducir SQLite en lugar de YAML/JSONL | Fase 2 o más tarde |
+| 2 | Momento de introducir SQLite en lugar de YAML/JSONL | Cuando haga falta consultar o medir |
 | 3 | Nombre real del ejecutable de Cursor (`agent` vs `cursor-agent`) | Fase 5, verificable ya |
 | 4 | Capacidades reales de cada CLI (hoy son valores declarados) | Fase 5 |
 | 5 | Estrategia ante CLIs que exigen TTY en modo no interactivo | Fase 5 |
 | 6 | Política de rutas largas de Windows para los worktrees | Fase 3 |
-| 7 | Mecanismo de append atómico en `events.jsonl` | Fase 2 |
+| 7 | Locking multiproceso de `events.jsonl` (¿`msvcrt.locking`, SQLite, supervisor único?) | Fase 5 |
+| 8 | Snapshot de proyección si un log llega a cientos de miles de eventos | Cuando se note |
+| 9 | Si un relevo debe poder llevarse archivos sin seguimiento a otro workspace | Fase 3 |
+
+**Resueltas en la fase 2**
+
+| Decisión | Resultado |
+| --- | --- |
+| Append atómico en `events.jsonl` | `asyncio.Lock` por tarea + `flush` + `fsync`, con garantía declarada de un solo proceso y detección de corrupción. ADR-0006 |
+| Dónde poner `start()`/`cancel()` en los adaptadores | Contrato separado `ExecutableAgentAdapter`, en vez de `NotImplementedError`. ADR-0007 |
+| Si un relevo al mismo agente es válido | Sí: es el caso de reinicio por límite de cuota. Lo que no puede repetirse es la asignación |
+| Cómo aislar la raíz de datos en los tests | `FLOWMARSHAL_STORAGE_ROOT`, porque `platformdirs` en Windows ignora `%LOCALAPPDATA%` |

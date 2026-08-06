@@ -1,0 +1,230 @@
+# Ciclo de vida de una tarea
+
+Cómo nace, avanza y se transfiere una tarea en FlowMarshal. Refleja lo
+implementado en la **fase 2**; lo que falta está marcado como tal.
+
+Decisiones de fondo: [ADR-0006](adr/0006-event-log-and-state-projection.md) y
+[ADR-0007](adr/0007-executable-agent-adapter.md).
+
+---
+
+## 1. El flujo completo
+
+```text
+flowmarshal task create "..."
+        │  TASK_CREATED
+        ▼
+   tarea CREATED
+        │
+flowmarshal task start <id> --agent fake
+        │  TASK_STATUS_CHANGED (CREATED -> ACTIVE)
+        │  ASSIGNMENT_STARTED
+        ▼
+   tarea ACTIVE, asignación RUNNING
+        │
+flowmarshal checkpoint create <id> --assignment <asg>
+        │  CHECKPOINT_CREATED
+        ▼
+   evidencia Git + contribución del agente en disco
+        │
+flowmarshal handoff <id> --from-assignment <asg> --to-agent <otro>
+        │  CHECKPOINT_CREATED
+        │  HANDOFF_COMPLETED
+        ▼
+   origen HANDED_OFF, destino READY
+```
+
+En cualquier momento:
+
+```powershell
+flowmarshal status <id>                      # estado operativo
+flowmarshal task show <id>                   # contrato + estado
+flowmarshal logs <id>                        # historial canónico
+flowmarshal task rebuild-state <id> --check  # ¿la caché coincide?
+```
+
+---
+
+## 2. Tres documentos por tarea
+
+| Archivo | Qué es | Mutable |
+| --- | --- | --- |
+| `task.yaml` | El contrato que escribió el usuario | **No**, inmutable tras crearse |
+| `events.jsonl` | El historial canónico | Solo se añade |
+| `state.yaml` | Proyección de los eventos | Sí, se reemplaza atómicamente |
+
+La regla que lo gobierna todo: **nada imprescindible vive solo en
+`state.yaml`**. Si desaparece, se regenera desde el log.
+
+```text
+%LOCALAPPDATA%\FlowMarshal\
+└── tasks\
+    └── FM-20260806-A1B2C3D4\
+        ├── task.yaml
+        ├── state.yaml
+        ├── events.jsonl
+        ├── checkpoints\
+        │   └── CP-XXXXXXXX\
+        │       ├── checkpoint.yaml
+        │       ├── working.patch
+        │       └── staged.patch
+        ├── logs\        (fase 5: salida de los agentes)
+        └── prompts\     (el briefing entregado a cada ejecución)
+```
+
+`FLOWMARSHAL_STORAGE_ROOT` cambia esa raíz.
+
+---
+
+## 3. Identificadores
+
+| Tipo | Forma | Ejemplo |
+| --- | --- | --- |
+| Tarea | `FM-YYYYMMDD-XXXXXXXX` | `FM-20260806-A1B2C3D4` |
+| Asignación | `ASG-XXXXXXXX` | `ASG-7K3MQ9WZ` |
+| Checkpoint | `CP-XXXXXXXX` | `CP-2VBN8HTR` |
+| Ejecución | `EXE-XXXXXXXX` | `EXE-QW4ZP1LM` |
+
+El sufijo son 8 símbolos de un alfabeto base32 sin `I`, `L`, `O` ni `U`, para
+que un id se pueda leer en voz alta o reteclear sin ambigüedad. Son **aleatorios,
+no un contador**: un contador global necesitaría un archivo compartido con lock y
+seguiría teniendo carreras entre dos procesos FlowMarshal.
+
+Los ids se convierten en nombres de directorio, así que se validan con una
+expresión regular antes de tocar una ruta. Eso es lo que impide que un id
+manipulado escape de la raíz de almacenamiento.
+
+---
+
+## 4. Estados
+
+### Tarea
+
+| Estado | Significado |
+| --- | --- |
+| `CREATED` | Existe el contrato, aún no se ha arrancado nada |
+| `ACTIVE` | Al menos una asignación ha arrancado |
+| `COMPLETED` / `FAILED` / `CANCELLED` | Terminales (fase 7) |
+
+### Asignación
+
+| Estado | Significado |
+| --- | --- |
+| `PENDING` | Creada, con dependencias sin satisfacer |
+| `READY` | Se puede arrancar. Aquí aterriza el destino de un relevo |
+| `RUNNING` | Hay una ejecución en curso |
+| `WAITING_FOR_USER` | Bloqueada esperando una decisión humana |
+| `BLOCKED` / `BLOCKED_QUOTA` | Bloqueada; la segunda, por límite de uso (fase 5) |
+| `COMPLETED` | Terminó su trabajo. **Nunca** lo pone un relevo |
+| `HANDED_OFF` | Su trabajo se transfirió a otra asignación |
+| `FAILED` / `CANCELLED` | Terminales |
+
+Terminales: `COMPLETED`, `FAILED`, `HANDED_OFF`, `CANCELLED`. Desde ellos no hay
+transición posible, y por tanto tampoco relevo.
+
+---
+
+## 5. Eventos
+
+| Evento | Cuándo | Payload |
+| --- | --- | --- |
+| `TASK_CREATED` | Siempre secuencia 1 | título, repositorio, rama y commit base, criterios, restricciones |
+| `TASK_STATUS_CHANGED` | Transición explícita de la tarea | anterior, actual, motivo |
+| `ASSIGNMENT_STARTED` | Un agente arranca | asignación, agente, ejecución |
+| `CHECKPOINT_CREATED` | Se persiste un checkpoint | checkpoint, asignación, agente, rama, HEAD, sucio, nº de archivos |
+| `HANDOFF_COMPLETED` | Se transfiere una asignación | origen, su estado final, destino, agente destino, checkpoint, motivo |
+
+Estructura común:
+
+```json
+{"schema_version":1,"sequence":3,"event_id":"…","task_id":"FM-…",
+ "occurred_at":"2026-08-06T11:00:00Z","actor":{"type":"USER","id":"local-user"},
+ "event_type":"ASSIGNMENT_STARTED","payload":{…}}
+```
+
+`actor.id` es la constante `local-user`, no el nombre del usuario del sistema:
+el log es evidencia técnica, no un registro de personas.
+
+### Por qué `TASK_STATUS_CHANGED` va antes que `ASSIGNMENT_STARTED`
+
+El proyector **rechaza** un `ASSIGNMENT_STARTED` sobre una tarea que no está
+`ACTIVE`. Eso convierte el cambio de estado en un evento con carga, no
+decorativo, y fija el orden: primero la tarea pasa a `ACTIVE`, luego arranca la
+asignación. Solo se emite una vez por tarea.
+
+### Por qué el relevo es un único evento
+
+`HANDOFF_COMPLETED` lleva las dos partes. Si fuesen dos eventos, un fallo entre
+medias dejaría la proyección con un origen relevado hacia un destino
+inexistente. Con uno solo, ese estado no se puede observar.
+
+---
+
+## 6. El relevo en detalle
+
+```text
+asignación origen (RUNNING, WAITING_FOR_USER, BLOCKED…)
+        │
+        │  1. validar: existe, pertenece a la tarea, es transferible
+        │  2. validar: el agente destino existe y es ejecutable
+        │  3. capturar checkpoint  ← si falla, aquí se acaba todo
+        │  4. escribir el briefing del agente entrante
+        │  5. anexar HANDOFF_COMPLETED
+        ▼
+origen HANDED_OFF   +   destino READY
+```
+
+Reglas:
+
+- **Un relevo no completa nada.** El origen queda `HANDED_OFF`, nunca
+  `COMPLETED`: no terminó el trabajo, lo pasó.
+- **Si el checkpoint falla, no hay relevo.** No se anexa ningún evento y el
+  origen sigue como estaba.
+- **El destino no arranca solo.** Queda `READY` y decide el usuario. El arranque
+  automático llega con la ejecución gestionada de la fase 5.
+- **El destino guarda su procedencia**: asignación predecesora, agente anterior,
+  checkpoint de origen y motivo.
+- **Relevar al mismo agente está permitido.** Es el caso de reinicio por límite
+  de uso descrito en la guía del producto: una sesión nueva del mismo CLI
+  continúa desde el checkpoint. Lo que no puede repetirse es la asignación, no
+  el agente.
+
+### El briefing
+
+Cada ejecución recibe un Markdown que se guarda en `prompts/`. En un relevo
+incluye además la sección *Handover* con el estado de Git, lo que el agente
+anterior dijo haber hecho y esta instrucción, literal de la guía del producto:
+
+```text
+Do not assume the previous agent's conclusions are correct.
+Inspect the code, the diff and the test results.
+Keep the changes that are valid.
+Fix anything left incomplete.
+```
+
+---
+
+## 7. Reconstruir el estado
+
+```powershell
+flowmarshal task rebuild-state <id>          # reproyecta y reemplaza state.yaml
+flowmarshal task rebuild-state <id> --check  # informa sin escribir; sale 1 si difiere
+```
+
+`--check` no escribe nada y devuelve un código distinto de cero cuando la caché
+ha derivado, lo que lo hace usable desde un script.
+
+`status` y `task show` también avisan cuando detectan deriva, y muestran siempre
+los valores **proyectados**, porque el log manda.
+
+---
+
+## 8. Lo que la fase 2 no hace
+
+- No ejecuta `claude`, `codex`, `agent` ni `agy`. Solo el agente `fake`.
+- No crea ramas ni worktrees: todas las asignaciones comparten el checkout.
+- No arranca automáticamente el destino de un relevo.
+- No ejecuta verificaciones. `VerificationEvidence` existe y siempre está vacía.
+- No captura el **contenido** de los archivos sin seguimiento de Git, solo sus
+  rutas. Un relevo asume que se continúa en el mismo workspace.
+- No hay seguridad entre procesos al escribir el log. Ver ADR-0006.

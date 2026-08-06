@@ -1,26 +1,49 @@
 """Shared fixtures.
 
-Two invariants hold for the whole suite:
+Three invariants hold for the whole suite:
 
 * no test ever reads the developer's real ``%USERPROFILE%\\.flowmarshal``;
+* no test ever writes to the real ``%LOCALAPPDATA%\\FlowMarshal``;
 * no test ever launches ``claude``, ``codex``, ``agent`` or ``agy``.
 """
 
 from __future__ import annotations
 
 import shutil
+from collections.abc import Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
 from flowmarshal.agents.base import ExecutableResolver
+from flowmarshal.agents.fake import FakeAgentAdapter
+from flowmarshal.agents.registry import AgentRegistry, build_registry
+from flowmarshal.application.dependencies import TaskServices
 from flowmarshal.config.models import AgentSettings, FlowMarshalConfig
+from flowmarshal.domain.agents import AgentAdapter
+from flowmarshal.domain.clock import FixedClock
+from flowmarshal.domain.events import TaskEventFactory
+from flowmarshal.domain.git import GitClient
+from flowmarshal.domain.ids import SequentialIdGenerator
+from flowmarshal.domain.process import ProcessRequest
+from flowmarshal.git.cli_client import GitCliClient
+from flowmarshal.processes.asyncio_runner import AsyncioProcessRunner
 from flowmarshal.processes.executables import ResolvedExecutable
+from flowmarshal.processes.fake import FakeProcessRunner
+from flowmarshal.projection.task_projector import TaskProjector
+from flowmarshal.storage.checkpoint_repository import FileSystemCheckpointRepository
+from flowmarshal.storage.event_store import JsonlEventStore
+from flowmarshal.storage.layout import StorageLayout
+from flowmarshal.storage.task_repository import FileSystemTaskRepository
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 
 #: Directory name exercising the Windows path handling we care about.
 DIRECTORY_WITH_SPACES = "Repositorio Personal"
+
+#: Pinned so ids, timestamps and task ids are reproducible across runs.
+FIXED_NOW = datetime(2026, 8, 6, 11, 0, 0, tzinfo=UTC)
 
 
 @pytest.fixture(autouse=True)
@@ -30,6 +53,22 @@ def isolated_flowmarshal_home(tmp_path_factory: pytest.TempPathFactory, monkeypa
     monkeypatch.setenv("FLOWMARSHAL_HOME", str(home))
     monkeypatch.delenv("FLOWMARSHAL_CONFIG_FILE", raising=False)
     return home
+
+
+@pytest.fixture(autouse=True)
+def isolated_storage_root(tmp_path_factory: pytest.TempPathFactory, monkeypatch) -> Path:
+    """Redirect the data root away from the real machine.
+
+    Setting ``%LOCALAPPDATA%`` is *not* enough: on Windows platformdirs asks the
+    Win32 API for that folder and ignores the variable, so the suite would write
+    real tasks into the developer's own ``%LOCALAPPDATA%\\FlowMarshal``. The
+    explicit ``FLOWMARSHAL_STORAGE_ROOT`` override is what actually isolates it.
+    """
+    root = tmp_path_factory.mktemp("local app data") / "FlowMarshal"
+    monkeypatch.setenv("FLOWMARSHAL_STORAGE_ROOT", str(root))
+    monkeypatch.setenv("LOCALAPPDATA", str(root.parent))
+    monkeypatch.setenv("XDG_DATA_HOME", str(root.parent))
+    return root
 
 
 @pytest.fixture(autouse=True)
@@ -97,3 +136,150 @@ def settings_factory():
         return AgentSettings(**values)
 
     return build
+
+
+# --------------------------------------------------------------------------- #
+# Phase 2: task lifecycle
+# --------------------------------------------------------------------------- #
+
+
+@pytest.fixture
+def fixed_clock() -> FixedClock:
+    """A clock that advances one second per call, from a pinned instant."""
+    return FixedClock(FIXED_NOW)
+
+
+@pytest.fixture
+def sequential_ids() -> SequentialIdGenerator:
+    """Deterministic id generator, so tests can name exact ids."""
+    return SequentialIdGenerator()
+
+
+@pytest.fixture
+def storage_layout(path_with_spaces: Path) -> StorageLayout:
+    """Storage rooted under a directory whose name contains a space."""
+    return StorageLayout(root=path_with_spaces / "FlowMarshal data")
+
+
+@pytest.fixture
+def event_store(storage_layout: StorageLayout) -> JsonlEventStore:
+    """A JSONL event store over the temporary storage root."""
+    return JsonlEventStore(storage_layout)
+
+
+@pytest.fixture
+def fake_agent(fixed_clock: FixedClock) -> FakeAgentAdapter:
+    """The built-in fake agent, wired to the pinned clock."""
+    return FakeAgentAdapter(clock=fixed_clock)
+
+
+@pytest.fixture
+def services_factory(
+    storage_layout: StorageLayout,
+    fixed_clock: FixedClock,
+    sequential_ids: SequentialIdGenerator,
+    fake_agent: FakeAgentAdapter,
+):
+    """Assemble :class:`TaskServices` with every dependency substitutable."""
+
+    def build(
+        git: GitClient,
+        *,
+        agent: AgentAdapter | None = None,
+        agents: Sequence[AgentAdapter] | None = None,
+        config: FlowMarshalConfig | None = None,
+        layout: StorageLayout | None = None,
+    ) -> TaskServices:
+        resolved_layout = layout or storage_layout
+        resolved_config = config or FlowMarshalConfig()
+
+        # The real adapters resolve nothing, so they stay non-executable and a
+        # test can never accidentally reach a real CLI.
+        registry = build_registry(
+            resolved_config,
+            FakeProcessRunner(),
+            resolver=lambda _name: None,
+            clock=fixed_clock,
+        )
+        replacements = list(agents) if agents is not None else [agent or fake_agent]
+        replaced = {item.agent_id for item in replacements}
+        adapters: list[AgentAdapter] = [item for item in registry if item.agent_id not in replaced]
+        adapters.extend(replacements)
+
+        return TaskServices(
+            repository=FileSystemTaskRepository(resolved_layout),
+            events=JsonlEventStore(resolved_layout),
+            checkpoints=FileSystemCheckpointRepository(resolved_layout),
+            projector=TaskProjector(),
+            registry=AgentRegistry(adapters),
+            git=git,
+            clock=fixed_clock,
+            ids=sequential_ids,
+            event_factory=TaskEventFactory(fixed_clock, sequential_ids),
+        )
+
+    return build
+
+
+# --------------------------------------------------------------------------- #
+# Real, temporary Git repositories
+# --------------------------------------------------------------------------- #
+
+#: Keeps the developer's global git configuration and hooks out of the tests.
+GIT_ENV = {
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_AUTHOR_NAME": "FlowMarshal Test",
+    "GIT_AUTHOR_EMAIL": "test@flowmarshal.invalid",
+    "GIT_COMMITTER_NAME": "FlowMarshal Test",
+    "GIT_COMMITTER_EMAIL": "test@flowmarshal.invalid",
+}
+
+requires_git = pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
+
+
+@pytest.fixture
+def process_runner() -> AsyncioProcessRunner:
+    """A real process runner, used only for git in the integration tests."""
+    return AsyncioProcessRunner()
+
+
+@pytest.fixture
+def git_client(process_runner: AsyncioProcessRunner) -> GitCliClient:
+    """A Git client backed by the real executable."""
+    return GitCliClient(process_runner)
+
+
+@pytest.fixture
+def run_git(process_runner: AsyncioProcessRunner):
+    """Run a git command in a directory and fail loudly if it did not work."""
+
+    async def run(cwd: Path, *arguments: str) -> str:
+        result = await process_runner.run(
+            ProcessRequest(command=["git", *arguments], cwd=cwd, env=GIT_ENV)
+        )
+        assert result.succeeded, (
+            f"git {' '.join(arguments)} failed: {result.stderr or result.detail}"
+        )
+        return result.stdout
+
+    return run
+
+
+@pytest.fixture
+async def empty_repository(run_git, path_with_spaces: Path) -> Path:
+    """A repository with no commits, in a directory whose name has a space."""
+    repository = path_with_spaces / "pedidos api"
+    repository.mkdir()
+    await run_git(repository, "init", "--initial-branch=main")
+    await run_git(repository, "config", "user.name", "FlowMarshal Test")
+    await run_git(repository, "config", "user.email", "test@flowmarshal.invalid")
+    return repository
+
+
+@pytest.fixture
+async def git_repository(run_git, empty_repository: Path) -> Path:
+    """A repository with one commit on ``main``."""
+    (empty_repository / "README.md").write_text("# pedidos api\n", encoding="utf-8")
+    await run_git(empty_repository, "add", "README.md")
+    await run_git(empty_repository, "commit", "-m", "Initial commit")
+    return empty_repository

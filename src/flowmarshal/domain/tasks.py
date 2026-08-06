@@ -1,0 +1,146 @@
+"""Task contract and projected state.
+
+Two distinct things share the word "task":
+
+``TaskSpec``
+    The contract the user wrote, persisted as ``task.yaml``. Immutable once
+    created.
+``TaskState``
+    A projection of ``events.jsonl``, cached as ``state.yaml``. Always
+    rebuildable, never authoritative.
+"""
+
+from __future__ import annotations
+
+from enum import StrEnum
+from pathlib import Path
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from flowmarshal.domain.assignments import Assignment
+from flowmarshal.domain.clock import UtcDatetime
+
+__all__ = [
+    "CheckpointRef",
+    "RepositoryRef",
+    "TaskSpec",
+    "TaskState",
+    "TaskStatus",
+]
+
+#: Bumped when the on-disk shape of task.yaml or state.yaml changes
+#: incompatibly. Readers refuse anything they do not know.
+TASK_SCHEMA_VERSION = 1
+
+
+class TaskStatus(StrEnum):
+    """Lifecycle of the task as a whole."""
+
+    CREATED = "CREATED"
+    """Contract exists, no assignment started yet."""
+
+    ACTIVE = "ACTIVE"
+    """At least one assignment has been started."""
+
+    COMPLETED = "COMPLETED"
+    FAILED = "FAILED"
+    CANCELLED = "CANCELLED"
+
+
+#: Statuses after which the task accepts no further work.
+TERMINAL_TASK_STATUSES: frozenset[TaskStatus] = frozenset(
+    {TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.CANCELLED}
+)
+
+
+class RepositoryRef(BaseModel):
+    """The repository state a task was created against."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    root: Path
+    base_branch: str | None = None
+    """``None`` on a detached HEAD."""
+
+    base_commit: str | None = None
+    """Full HEAD sha, ``None`` when the repository has no commit yet."""
+
+
+class TaskSpec(BaseModel):
+    """The user's contract for a task. Immutable after creation.
+
+    Persisted verbatim as ``task.yaml`` so that a handoff months later can show
+    the next agent what was actually asked for, not a summary of it.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    schema_version: int = TASK_SCHEMA_VERSION
+    id: str = Field(min_length=1)
+    title: str = Field(min_length=1)
+    description: str | None = None
+    created_at: UtcDatetime
+    repository: RepositoryRef
+    acceptance_criteria: list[str] = Field(default_factory=list)
+    constraints: list[str] = Field(default_factory=list)
+
+
+class CheckpointRef(BaseModel):
+    """Pointer to a checkpoint, held in the projected state.
+
+    The manifest itself stays on disk: state.yaml is a summary, not a mirror.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    checkpoint_id: str
+    assignment_id: str
+    agent_id: str
+    created_at: UtcDatetime
+    branch: str | None = None
+    head_commit: str | None = None
+    is_dirty: bool = False
+
+
+class TaskState(BaseModel):
+    """Projection of the event log. Rebuildable at any time.
+
+    ``last_sequence`` is what makes staleness detectable: comparing it against
+    the last event in the log is cheaper than reprojecting everything.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    schema_version: int = TASK_SCHEMA_VERSION
+    task_id: str = Field(min_length=1)
+    title: str = ""
+    status: TaskStatus = TaskStatus.CREATED
+    created_at: UtcDatetime
+    updated_at: UtcDatetime
+    last_sequence: int = Field(default=0, ge=0)
+    assignments: list[Assignment] = Field(default_factory=list)
+    checkpoints: list[CheckpointRef] = Field(default_factory=list)
+
+    def assignment(self, assignment_id: str) -> Assignment | None:
+        """Return the assignment with that id, or ``None``."""
+        for candidate in self.assignments:
+            if candidate.assignment_id == assignment_id:
+                return candidate
+        return None
+
+    def checkpoint(self, checkpoint_id: str) -> CheckpointRef | None:
+        """Return the checkpoint reference with that id, or ``None``."""
+        for candidate in self.checkpoints:
+            if candidate.checkpoint_id == checkpoint_id:
+                return candidate
+        return None
+
+    @property
+    def latest_checkpoint(self) -> CheckpointRef | None:
+        """Most recently created checkpoint, or ``None``."""
+        return self.checkpoints[-1] if self.checkpoints else None
+
+    @property
+    def active_assignments(self) -> tuple[Assignment, ...]:
+        """Assignments that have not reached a terminal status."""
+        return tuple(item for item in self.assignments if not item.is_terminal)

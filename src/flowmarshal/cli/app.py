@@ -8,9 +8,14 @@ import typer
 
 from flowmarshal import get_version
 from flowmarshal.cli.commands.agent import agent_app
+from flowmarshal.cli.commands.checkpoint import checkpoint_app
 from flowmarshal.cli.commands.config import config_app
 from flowmarshal.cli.commands.doctor import doctor
+from flowmarshal.cli.commands.handoff import handoff
 from flowmarshal.cli.commands.init import init
+from flowmarshal.cli.commands.logs import logs
+from flowmarshal.cli.commands.status import status
+from flowmarshal.cli.commands.task import task_app
 from flowmarshal.cli.logging_setup import configure_logging
 from flowmarshal.errors import FlowMarshalError
 from flowmarshal.ui.console import build_console
@@ -31,8 +36,13 @@ app = typer.Typer(
 
 app.command("doctor")(doctor)
 app.command("init")(init)
+app.command("status")(status)
+app.command("logs")(logs)
+app.command("handoff")(handoff)
 app.add_typer(agent_app, name="agent")
 app.add_typer(config_app, name="config")
+app.add_typer(task_app, name="task")
+app.add_typer(checkpoint_app, name="checkpoint")
 
 
 def _version_callback(value: bool) -> None:

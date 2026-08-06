@@ -1,19 +1,30 @@
 # FlowMarshal — Guía maestra del proyecto
 
-> **Estado del proyecto: fase 1 completada.**
+> **Estado del proyecto: fases 1 y 2 completadas.**
 >
-> Implementado: `--version`, `doctor`, `init`, `config show`, `agent list`,
+> **Fase 1:** `--version`, `doctor`, `init`, `config show`, `agent list`,
 > `agent probe`, las abstracciones `ProcessRunner`, `AgentAdapter`,
-> `ConfigurationLoader`, `GitClient` y `DiagnosticCheck`, los cinco adaptadores
-> de agente y la suite de pruebas.
+> `ConfigurationLoader`, `GitClient` y `DiagnosticCheck`, y los cinco
+> adaptadores de agente.
 >
-> No implementado todavía: tareas, checkpoints, worktrees, planificación,
-> ejecución multiagente, relevo, PTY interactivo, integración, verificación y
-> Docker Compose. Consulta [`docs/backlog.md`](docs/backlog.md).
+> **Fase 2:** `task create/list/show/start/rebuild-state`, `status`, `logs`,
+> `checkpoint create` y `handoff`. Historial append-only en `events.jsonl` como
+> fuente canónica, `state.yaml` como proyección reconstruible, checkpoints con
+> evidencia Git real y relevo manual entre agentes falsos.
+>
+> **Importante:** todavía **no se ejecutan** `claude`, `codex`, `agent` ni
+> `agy`. El único agente ejecutable es el interno `fake` (ADR-0007). La
+> ejecución real llega en la fase 5.
+>
+> No implementado: worktrees, planificación, ejecución multiagente, PTY
+> interactivo, integración, verificación y Docker Compose. Consulta
+> [`docs/backlog.md`](docs/backlog.md).
 >
 > Este documento describe el producto **completo**, no solo lo ya construido.
-> Para el diseño de lo implementado, consulta
-> [`docs/architecture.md`](docs/architecture.md).
+> Para el diseño de lo implementado:
+> [`docs/architecture.md`](docs/architecture.md),
+> [`docs/task-lifecycle.md`](docs/task-lifecycle.md) y
+> [`docs/checkpoint-format.md`](docs/checkpoint-format.md).
 
 ## 1. Resumen
 

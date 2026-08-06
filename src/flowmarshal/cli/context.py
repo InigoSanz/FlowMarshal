@@ -17,6 +17,7 @@ import typer
 from rich.console import Console
 
 from flowmarshal.agents.registry import AgentRegistry, build_registry
+from flowmarshal.application.dependencies import TaskServices
 from flowmarshal.config.loader import (
     ConfigurationLoader,
     LoadedConfiguration,
@@ -24,11 +25,19 @@ from flowmarshal.config.loader import (
 )
 from flowmarshal.config.models import FlowMarshalConfig
 from flowmarshal.config.paths import find_project_dir
+from flowmarshal.domain.clock import Clock, SystemClock
+from flowmarshal.domain.events import TaskEventFactory
 from flowmarshal.domain.git import GitClient
+from flowmarshal.domain.ids import IdGenerator, SecretsIdGenerator
 from flowmarshal.domain.process import ProcessRunner
 from flowmarshal.errors import FlowMarshalError
 from flowmarshal.git.cli_client import GitCliClient
 from flowmarshal.processes.asyncio_runner import AsyncioProcessRunner
+from flowmarshal.projection.task_projector import TaskProjector
+from flowmarshal.storage.checkpoint_repository import FileSystemCheckpointRepository
+from flowmarshal.storage.event_store import JsonlEventStore
+from flowmarshal.storage.layout import StorageLayout
+from flowmarshal.storage.task_repository import FileSystemTaskRepository
 
 __all__ = ["AppContext", "build_context", "handled_errors"]
 
@@ -47,6 +56,9 @@ class AppContext:
     runner: ProcessRunner
     git: GitClient
     registry: AgentRegistry
+    layout: StorageLayout
+    services: TaskServices
+    """Dependencies for the task use cases, wired once per invocation."""
 
     @property
     def config(self) -> FlowMarshalConfig:
@@ -58,12 +70,20 @@ def build_context(
     cwd: Path | None = None,
     *,
     loader: ConfigurationLoader | None = None,
+    clock: Clock | None = None,
+    ids: IdGenerator | None = None,
 ) -> AppContext:
     """Wire the application for one command invocation.
 
     The project root is found by walking up for a ``.flowmarshal`` directory. That
     is a pure filesystem lookup, so configuration loading never depends on git
     being installed - which matters because ``doctor`` must work without it.
+
+    Args:
+        cwd: Directory the command was invoked from.
+        loader: Configuration loader, overridable in tests.
+        clock: Time source. Tests pin it so timestamps are reproducible.
+        ids: Identifier generator. Tests pin it so ids are reproducible.
     """
     resolved_cwd = (cwd or Path.cwd()).absolute()
     project_root = find_project_dir(resolved_cwd)
@@ -72,14 +92,35 @@ def build_context(
     runner = AsyncioProcessRunner(
         kill_grace_seconds=loaded.config.processes.kill_grace_seconds,
     )
+    resolved_clock = clock or SystemClock()
+    resolved_ids = ids or SecretsIdGenerator()
+
+    git = GitCliClient(runner)
+    registry = build_registry(loaded.config, runner, clock=resolved_clock)
+    layout = StorageLayout(root=loaded.config.storage.root)
+    repository = FileSystemTaskRepository(layout)
+
+    services = TaskServices(
+        repository=repository,
+        events=JsonlEventStore(layout),
+        checkpoints=FileSystemCheckpointRepository(layout),
+        projector=TaskProjector(),
+        registry=registry,
+        git=git,
+        clock=resolved_clock,
+        ids=resolved_ids,
+        event_factory=TaskEventFactory(resolved_clock, resolved_ids),
+    )
 
     return AppContext(
         cwd=resolved_cwd,
         project_root=project_root,
         loaded=loaded,
         runner=runner,
-        git=GitCliClient(runner),
-        registry=build_registry(loaded.config, runner),
+        git=git,
+        registry=registry,
+        layout=layout,
+        services=services,
     )
 
 

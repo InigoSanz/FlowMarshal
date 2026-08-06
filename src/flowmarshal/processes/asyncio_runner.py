@@ -110,6 +110,18 @@ class AsyncioProcessRunner(ProcessRunner):
             logger.info("Cancelled %s; process tree terminated", command)
             raise
 
+        if request.binary_output:
+            # Deliberately not decoded: see ProcessRequest.binary_output.
+            return ProcessResult(
+                command=command,
+                outcome=outcome,
+                exit_code=process.returncode,
+                duration_seconds=time.monotonic() - started,
+                detail=detail,
+                stdout_bytes=stdout_raw or b"",
+                stderr_bytes=stderr_raw or b"",
+            )
+
         return ProcessResult(
             command=command,
             outcome=outcome,
