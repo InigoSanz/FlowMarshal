@@ -1,0 +1,134 @@
+"""Process execution contracts.
+
+Commands are always argument *lists* (``["git", "status", "--short"]``). A
+string command line is never accepted, which removes the whole quoting and
+injection surface on Windows.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import StrEnum
+from pathlib import Path
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+__all__ = [
+    "ProcessOutcome",
+    "ProcessRequest",
+    "ProcessResult",
+    "ProcessRunner",
+]
+
+
+class ProcessOutcome(StrEnum):
+    """How a process run ended, independently of its exit code."""
+
+    COMPLETED = "completed"
+    """The process ran to completion. Inspect ``exit_code`` for success."""
+
+    TIMED_OUT = "timed_out"
+    """The timeout elapsed and the process tree was terminated."""
+
+    NOT_FOUND = "not_found"
+    """``command[0]`` could not be resolved to an executable on PATH."""
+
+    FAILED_TO_START = "failed_to_start"
+    """The executable was resolved but the OS refused to launch it."""
+
+
+class ProcessRequest(BaseModel):
+    """A single external command to execute.
+
+    ``env`` holds *additional* variables only. When ``inherit_env`` is true the
+    parent environment is used as a base; FlowMarshal never logs it.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    command: list[str] = Field(min_length=1)
+    cwd: Path | None = None
+    env: dict[str, str] = Field(default_factory=dict)
+    inherit_env: bool = True
+    timeout_seconds: float | None = Field(default=30.0, gt=0)
+    capture_output: bool = True
+
+    @field_validator("command")
+    @classmethod
+    def _reject_blank_arguments(cls, value: list[str]) -> list[str]:
+        if not value[0].strip():
+            msg = "command[0] must be a non-empty executable name or path"
+            raise ValueError(msg)
+        return value
+
+    @property
+    def executable(self) -> str:
+        """The requested executable name or path."""
+        return self.command[0]
+
+
+@dataclass(frozen=True, slots=True)
+class ProcessResult:
+    """The outcome of a finished process run."""
+
+    command: tuple[str, ...]
+    outcome: ProcessOutcome
+    exit_code: int | None
+    stdout: str = ""
+    stderr: str = ""
+    duration_seconds: float = 0.0
+    detail: str = ""
+    """Human-readable context, used when the process never ran."""
+
+    @property
+    def succeeded(self) -> bool:
+        """True when the process completed with exit code 0."""
+        return self.outcome is ProcessOutcome.COMPLETED and self.exit_code == 0
+
+    def first_stdout_line(self) -> str:
+        """First non-empty stdout line, useful for ``--version`` probes."""
+        return _first_line(self.stdout)
+
+    def first_stderr_line(self) -> str:
+        """First non-empty stderr line, useful for error messages."""
+        return _first_line(self.stderr)
+
+
+def _first_line(text: str) -> str:
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped:
+            return stripped
+    return ""
+
+
+@dataclass(frozen=True, slots=True)
+class ProcessInvocation:
+    """A recorded call, used by test doubles and by future audit logs."""
+
+    command: tuple[str, ...]
+    cwd: Path | None = None
+    env_keys: tuple[str, ...] = field(default_factory=tuple)
+    """Only the *names* of the extra variables. Values are never retained."""
+
+
+class ProcessRunner:
+    """Protocol for every external command execution in FlowMarshal.
+
+    Implemented as an abstract base rather than :class:`typing.Protocol` so the
+    single required method is inherited and `isinstance` stays usable in tests.
+    CLI commands must never call ``asyncio.create_subprocess_exec`` or
+    ``subprocess`` directly; they go through an implementation of this class.
+    """
+
+    __slots__ = ()
+
+    async def run(self, request: ProcessRequest) -> ProcessResult:
+        """Execute ``request`` and return its result.
+
+        Implementations must not raise on a non-zero exit code, a missing
+        executable, or a timeout: those are reported through
+        :class:`ProcessOutcome`. ``asyncio.CancelledError`` is the one
+        exception that propagates, after the process tree is terminated.
+        """
+        raise NotImplementedError

@@ -1,0 +1,31 @@
+# Global layer used by the configuration tests.
+version: 1
+
+agents:
+  claude:
+    executable: claude
+    enabled: true
+    model: global-claude-model
+  codex:
+    executable: codex
+    enabled: true
+    model: global-codex-model
+  cursor:
+    executable: agent
+  antigravity:
+    executable: agy
+  fake:
+    executable: internal
+    version_args: []
+
+defaults:
+  coordinator: claude
+  integration_agent: codex
+  require_approval_before_push: true
+
+storage:
+  root: "${LOCALAPPDATA}\\FlowMarshal"
+
+pty:
+  enabled: true
+  host_path: null

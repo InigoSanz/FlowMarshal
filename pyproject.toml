@@ -1,0 +1,123 @@
+[project]
+name = "flowmarshal"
+version = "0.1.0"
+description = "Supervisor local de CLIs de agentes de programacion para Windows"
+readme = "README.md"
+requires-python = ">=3.13"
+authors = [{ name = "Inigo Sanz Delgado" }]
+license = { file = "LICENSE" }
+keywords = ["cli", "agents", "git", "windows", "orchestration"]
+classifiers = [
+    "Environment :: Console",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3.13",
+    "Typing :: Typed",
+]
+dependencies = [
+    "typer>=0.15.1",
+    "rich>=13.9.4",
+    "pydantic>=2.10.4",
+    "pydantic-settings>=2.7.0",
+    "pyyaml>=6.0.2",
+    "platformdirs>=4.3.6",
+    "psutil>=6.1.1",
+]
+
+[project.scripts]
+flowmarshal = "flowmarshal.cli.app:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.4",
+    "pytest-asyncio>=0.25.0",
+    "pytest-cov>=6.0.0",
+    "ruff>=0.8.4",
+    "mypy>=1.14.0",
+    "types-pyyaml>=6.0.12",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/flowmarshal"]
+
+# --------------------------------------------------------------------------- #
+# Ruff
+# --------------------------------------------------------------------------- #
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+src = ["src", "tests"]
+# Markdown is documentation: its snippets are illustrative and must not be
+# reformatted (several show Protocol bodies with a bare `...`).
+extend-exclude = ["src-dotnet", "*.md"]
+
+[tool.ruff.lint]
+select = [
+    "A",      # builtin shadowing
+    "ANN",    # missing annotations
+    "ARG",    # unused arguments
+    "ASYNC",  # asyncio pitfalls
+    "B",      # bugbear
+    "C4",     # comprehensions
+    "E",      # pycodestyle errors
+    "F",      # pyflakes
+    "I",      # import sorting
+    "N",      # naming
+    "PTH",    # prefer pathlib
+    "RUF",    # ruff specific
+    "S",      # bandit
+    "SIM",    # simplify
+    "T20",    # no print()
+    "TID",    # tidy imports
+    "UP",     # pyupgrade
+    "W",      # pycodestyle warnings
+]
+ignore = [
+    "ANN401", # Any is required for a few generic YAML boundaries
+]
+
+[tool.ruff.lint.per-file-ignores]
+# ASYNC240: async tests legitimately touch pathlib; there is no event loop to starve.
+"tests/**" = ["ANN001", "ANN201", "ARG001", "ASYNC240", "S101", "S603", "S607"]
+
+[tool.ruff.lint.flake8-tidy-imports]
+ban-relative-imports = "all"
+
+[tool.ruff.lint.isort]
+known-first-party = ["flowmarshal"]
+
+# --------------------------------------------------------------------------- #
+# Mypy
+# --------------------------------------------------------------------------- #
+[tool.mypy]
+python_version = "3.13"
+files = ["src"]
+strict = true
+warn_unreachable = true
+disallow_any_generics = true
+no_implicit_reexport = true
+show_error_codes = true
+pretty = true
+
+[[tool.mypy.overrides]]
+module = ["psutil.*"]
+ignore_missing_imports = true
+
+# --------------------------------------------------------------------------- #
+# Pytest
+# --------------------------------------------------------------------------- #
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-q --strict-markers --strict-config"
+markers = [
+    "requires_git: needs a real git executable on PATH",
+]
+
+[tool.coverage.run]
+branch = true
+source = ["flowmarshal"]

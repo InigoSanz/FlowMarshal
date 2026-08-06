@@ -1,0 +1,57 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
+# Salidas de build. Ancladas con '/' porque solo se generan en la raiz: sin
+# anclar, git ignoraria cualquier directorio llamado build o dist a cualquier
+# profundidad (docs/build/, por ejemplo).
+/build/
+/dist/
+
+# Herramientas. Las cachés SI van sin anclar: pueden aparecer en subdirectorios.
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+/.coverage
+/.coverage.*
+/htmlcov/
+/coverage.xml
+
+# .NET (fase 6)
+src-dotnet/**/bin/
+src-dotnet/**/obj/
+.vs/
+*.user
+
+# Secretos locales.
+# pydantic-settings arrastra python-dotenv: un .env con variables FLOWMARSHAL_*
+# no debe salir nunca del equipo. La plantilla de ejemplo si se versiona.
+.env
+.env.*
+!.env.example
+
+# Estado local de FlowMarshal.
+# La CONFIGURACION (project.yaml, verification.yaml, instructions.md) SI se
+# versiona; solo se excluye lo que genera la herramienta al ejecutarse.
+# Debe coincidir con el .gitignore que 'flowmarshal init' escribe dentro de
+# .flowmarshal/. Los patrones por extension (*.log, *.jsonl) viven alli y no
+# aqui: en la raiz se tragarian los fixtures JSONL de las pruebas.
+.flowmarshal/state/
+.flowmarshal/logs/
+.flowmarshal/checkpoints/
+.flowmarshal/runs/
+
+# Editores
+.vscode/
+.idea/
+*.swp
+
+# Claude Code: los permisos locales son de esta maquina, no del proyecto.
+.claude/settings.local.json
+
+# Windows
+Thumbs.db
+desktop.ini

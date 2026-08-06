@@ -1,0 +1,6 @@
+# An agent id FlowMarshal has no adapter for.
+version: 1
+
+agents:
+  gemini:
+    executable: gemini

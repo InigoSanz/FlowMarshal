@@ -1,0 +1,15 @@
+# Project layer: overrides only what it needs to.
+version: 1
+
+project:
+  name: pedidos-api
+  base_branch: develop
+
+agents:
+  codex:
+    model: project-codex-model
+  cursor:
+    executable: cursor-agent
+
+defaults:
+  coordinator: codex
