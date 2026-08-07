@@ -1,6 +1,6 @@
 # Backlog
 
-Las fases 1, 2 y 3 están completadas. Este documento describe las siguientes, en
+Las fases 1 a 4 están completadas. Este documento describe las siguientes, en
 orden de dependencia. Cada fase indica qué entrega, qué contratos nuevos
 introduce y cuándo se considera terminada.
 
@@ -76,40 +76,54 @@ Detalle: [`workspace-lifecycle.md`](workspace-lifecycle.md),
 
 ---
 
-## Fase 4 — Planificación y reparto
+## Fase 4 — Planificación y reparto (COMPLETADA)
 
-**Entrega**
+Comandos `plan generate/import/list/show/validate/revise/regenerate/approve/
+reject/graph`, `task assignments` y `task complete-assignment`. Contratos
+`PlanningAgentAdapter` y `PlanRepository`, más el paquete puro
+`flowmarshal.planning` (grafo, validación, serialización canónica).
 
-```powershell
-flowmarshal plan DEV-20260806-001 --coordinator claude --agents all
-```
+Un plan es una propuesta: nada se materializa hasta aprobar una revisión
+concreta, y aprobar emite **un único evento** con todas las asignaciones ya
+identificadas. Las revisiones son inmutables y su digest es SHA-256 de los bytes
+en disco. La preparación de una asignación se **deriva** de sus dependencias, no
+se guarda.
 
-**Contratos nuevos**
+Detalle: [`planning-lifecycle.md`](planning-lifecycle.md),
+[`plan-schema.md`](plan-schema.md),
+[`path-ownership.md`](path-ownership.md),
+[`planning-context.md`](planning-context.md),
+[ADR-0010](adr/0010-immutable-plan-revisions.md),
+[ADR-0011](adr/0011-plan-approval-as-aggregate-event.md),
+[ADR-0012](adr/0012-planning-agent-adapter.md).
 
-- `Planner`: pide un plan estructurado (JSON/YAML) a un agente coordinador.
-- `PlanValidator`: comprueba que no haya dependencias circulares, que cada
-  subtarea tenga un resultado concreto, que existan criterios de aceptación y
-  estrategia de integración y pruebas.
+**Diferencias respecto a lo previsto**
 
-**Regla no negociable**: el plan **nunca** se aplica directamente. Se valida con
-Pydantic y se muestra al usuario con `[A] Aprobar`, `[E] Editar`,
-`[R] Regenerar`, `[C] Cancelar`.
+- El comando no es `flowmarshal plan <task>` sino un subcomando completo
+  (`plan generate`, `plan revise`, `plan approve`…): un plan tiene ciclo de vida
+  propio y meterlo en un solo verbo lo habría escondido.
+- El menú interactivo `[A] Aprobar / [E] Editar / [R] Regenerar / [C] Cancelar`
+  se sustituyó por comandos separados. Un menú no es guionizable, no deja
+  historial y no permite nombrar la revisión que se aprueba, que es justo la
+  garantía que hacía falta.
+- `Planner` y `PlanValidator` acabaron siendo `PlanningAgentAdapter` (un tercer
+  contrato de agente) y un `PlanValidator` de checkers independientes con tres
+  severidades.
+- El reparto por roles no es una heurística que decida FlowMarshal: es un aviso
+  (`MORE_IMPLEMENTERS_THAN_INDEPENDENT_SCOPES`, `TOO_MANY_AGENTS_FOR_THE_WORK`)
+  y quien decide es la persona.
 
-**Reparto inteligente**: una tarea pequeña no se divide entre cuatro
-implementadores. Cuando el usuario pide `--agents all` sobre algo pequeño,
-FlowMarshal propone roles distintos (implementación, revisión funcional, revisión
-de código, pruebas) en lugar de cuatro ramas de código.
+**Aplazado, con decisión tomada**
 
-**Terminada cuando**
-
-- Un plan inválido se rechaza con un mensaje accionable.
-- El usuario puede editar la propuesta antes de aprobarla.
-- La asignación de rutas evita que dos agentes toquen los mismos archivos sin
-  aprobación explícita.
-
-**Riesgo**: la salida estructurada de cada CLI es el punto más frágil del
-producto. Cada adaptador necesita su propia extracción y una prueba con salida
-capturada real y almacenada como fixture.
+- Planificación con agentes reales → fase 5. El contrato existe; solo `fake` lo
+  implementa, y su propuesta por defecto es una asignación que hace todo.
+- Extracción de salida estructurada de cada CLI → fase 5, con fixtures de salida
+  real capturada. Sigue siendo el punto más frágil del producto.
+- Ejecución paralela de los niveles que el plan declara paralelizables → fase 5.
+- Ejecución de los checks de verificación → fase 7. La fase 4 solo comprueba que
+  los nombres existan.
+- `task complete-assignment` está limitado al agente `fake` a propósito: desde la
+  fase 5, terminar lo decide la verificación, no una afirmación.
 
 ---
 

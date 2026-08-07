@@ -1,10 +1,11 @@
 # Arquitectura
 
-Este documento describe **lo que existe hoy** (fases 1 a 3). Para el producto
+Este documento describe **lo que existe hoy** (fases 1 a 4). Para el producto
 completo, consulta [`../PROJECT_GUIDE.md`](../PROJECT_GUIDE.md); para lo que
 falta, [`backlog.md`](backlog.md). Los ciclos de vida tienen sus propios
-documentos: [`task-lifecycle.md`](task-lifecycle.md) y
-[`workspace-lifecycle.md`](workspace-lifecycle.md).
+documentos: [`task-lifecycle.md`](task-lifecycle.md),
+[`workspace-lifecycle.md`](workspace-lifecycle.md) y
+[`planning-lifecycle.md`](planning-lifecycle.md).
 
 ---
 
@@ -35,14 +36,20 @@ estricta:
 ┌──────────────────────────────▼───────────────────────────────┐
 │  Dominio           flowmarshal.domain · flowmarshal.errors   │
 │                    flowmarshal.projection                    │
+│                    flowmarshal.planning                      │
 │  Modelos y contratos. Sin E/S, sin dependencias hacia        │
 │  arriba, sin conocimiento de Typer, Rich ni subprocess.      │
 └──────────────────────────────────────────────────────────────┘
 ```
 
 `flowmarshal.domain` no importa nada de las otras capas, y
-`flowmarshal.projection` solo importa dominio. Esta regla es lo que permite
-sustituir cualquier pieza por un doble en las pruebas.
+`flowmarshal.projection` y `flowmarshal.planning` solo importan dominio. Esta
+regla es lo que permite sustituir cualquier pieza por un doble en las pruebas.
+
+`flowmarshal.planning` lo añadió la fase 4: análisis de dependencias, validación
+de planes y serialización canónica. Es lógica pura —el mismo plan produce
+siempre el mismo informe y el mismo digest— y por eso vive en el dominio y no en
+la aplicación.
 
 La capa de **aplicación** la añadió la fase 2. Antes, un comando Typer podía
 razonablemente llamar a la infraestructura directamente porque no había lógica
@@ -61,6 +68,7 @@ instrumentable.
 | `ProcessRunner` | `domain/process.py` | `AsyncioProcessRunner`, `FakeProcessRunner` |
 | `AgentAdapter` | `domain/agents.py` | `Claude`/`Codex`/`Cursor`/`Antigravity`, `FakeAgentAdapter` |
 | `ExecutableAgentAdapter` | `domain/execution.py` | `FakeAgentAdapter` (solo) |
+| `PlanningAgentAdapter` | `domain/planning.py` | `FakeAgentAdapter` (solo) |
 | `ConfigurationLoader` | `config/loader.py` | `YamlConfigurationLoader` |
 | `Clock` | `domain/clock.py` | `SystemClock`, `FixedClock` |
 | `IdGenerator` | `domain/ids.py` | `SecretsIdGenerator`, `SequentialIdGenerator` |
@@ -68,6 +76,7 @@ instrumentable.
 | `TaskRepository` | `storage/task_repository.py` | `FileSystemTaskRepository` |
 | `CheckpointRepository` | `storage/checkpoint_repository.py` | `FileSystemCheckpointRepository` |
 | `WorkspaceRepository` | `storage/workspace_repository.py` | `FileSystemWorkspaceRepository` |
+| `PlanRepository` | `storage/plan_repository.py` | `FileSystemPlanRepository` |
 | `GitClient` | `domain/git.py` | `GitCliClient` |
 | `DiagnosticCheck` | `domain/diagnostics.py` | 11 comprobaciones en `diagnostics/checks.py` |
 
@@ -102,7 +111,7 @@ Reglas que respeta toda implementación:
 | `NOT_FOUND` | `command[0]` no se pudo resolver en el `PATH`. |
 | `FAILED_TO_START` | Se resolvió, pero el SO no pudo lanzarlo. |
 
-### 2.2 `AgentAdapter` y `ExecutableAgentAdapter`
+### 2.2 Los tres contratos de agente
 
 `AgentAdapter` declara metadatos, capacidades y `probe()`. Lo implementan los
 cuatro adaptadores reales y el falso.
@@ -117,6 +126,19 @@ aparecería en tiempo de ejecución en vez de al comprobar tipos. Ver
 Los llamantes estrechan el tipo en un único sitio,
 `TaskServices.executable_agent()`, que lanza `AgentNotExecutableError` con un
 mensaje que dice qué hacer, no qué método falta.
+
+`PlanningAgentAdapter` lo añadió la fase 4 con `propose_plan()`. Es un tercer
+contrato **independiente**, no una extensión del anterior: un CLI puede razonar
+bien sobre un reparto y ser imposible de conducir sin terminal, o al revés. En la
+fase 4 solo lo implementa `FakeAgentAdapter`, y quien planifica estrecha con
+`isinstance` y lanza `AgentCannotPlanError` si no. Ver
+[ADR-0012](adr/0012-planning-agent-adapter.md).
+
+| Contrato | Garantiza | Implementaciones (fase 4) |
+| --- | --- | --- |
+| `AgentAdapter` | metadatos, `probe` | los cinco |
+| `ExecutableAgentAdapter` | `start`, checkpoints, `cancel` | solo `fake` |
+| `PlanningAgentAdapter` | `propose_plan` | solo `fake` |
 
 `ExternalCliAgentAdapter` concentra toda la lógica de sondeo; las cuatro
 subclases reales solo aportan identidad y capacidades declaradas.
@@ -162,7 +184,11 @@ puede cambiar de bytes, y un parche cuyos bytes cambiaron ya no se aplica.
 que Git entrecomille rutas con espacios o acentos, a costa de que las entradas
 de renombrado traigan un segundo campo: por eso no es un `split` a secas.
 
-Ramas, worktrees, commits e integración llegan en fase 3.
+La fase 3 añadió ramas y worktrees; la fase 4, `list_tracked_files()`, que es la
+**única** forma en que FlowMarshal se entera de qué contiene un repositorio: sale
+de `git ls-files -z`, nunca de recorrer el disco
+([`planning-context.md`](planning-context.md)). Commits e integración llegan en
+la fase 7.
 
 ### 2.5 `DiagnosticCheck`
 
@@ -211,6 +237,20 @@ Tras crear uno se le pregunta a Git —ruta, rama y HEAD— y solo entonces se a
 `Git`, precisamente porque pueden no coincidir, y `workspace reconcile` existe
 para cuando no coinciden.
 
+### 2.6.2 Los artefactos de plan son inmutables
+
+Una revisión de plan se escribe **una vez** y su digest es el SHA-256 de los
+bytes exactos del fichero, comprobable con cualquier herramienta. Se verifica al
+leer, y si el evento no se puede anexar después de escribir el artefacto, el
+artefacto se borra. Detalle en
+[ADR-0010](adr/0010-immutable-plan-revisions.md) y
+[`planning-lifecycle.md`](planning-lifecycle.md).
+
+Aprobar un plan emite **un solo evento** con todas las asignaciones dentro, con
+sus identificadores ya resueltos: no existe ningún log en el que se pueda
+observar medio plan aprobado, y el proyector nunca tiene que inventar un id
+([ADR-0011](adr/0011-plan-approval-as-aggregate-event.md)).
+
 ### 2.7 Escrituras atómicas
 
 Todo documento mutable (`state.yaml`, manifiestos de checkpoint) se reemplaza
@@ -244,10 +284,19 @@ src/flowmarshal/
 │   ├── branch_policy.py   nombres de rama derivados SOLO de identificadores
 │   ├── events.py          union discriminada de eventos + TaskEventFactory
 │   ├── checkpoints.py     CheckpointManifest, contribucion del agente
+│   ├── plans.py           PlanDocument, PlanRevisionContent, TaskPlan
+│   ├── path_claims.py     PathClaim + analisis conservador de solapamiento
+│   ├── plan_validation.py severidades, codigos e informe
+│   ├── planning.py        PlanningContext, PlanningAgentAdapter
+│   ├── readiness.py       si una asignacion puede arrancar. DERIVADO
 │   ├── diagnostics.py     CheckStatus, CheckResult, DiagnosticCheck
 │   └── verification.py    VerificationSuite (usado por init, ejecutado en fase 7)
 ├── projection/
 │   └── task_projector.py  eventos -> TaskState. PURO: sin E/S ni reloj
+├── planning/
+│   ├── dag.py             orden topologico y niveles paralelizables. PURO
+│   ├── validator.py       checkers independientes. PURO
+│   └── serializer.py      YAML canonico + digest SHA-256
 ├── application/
 │   ├── dependencies.py    TaskServices, el paquete de dependencias
 │   ├── create_task.py create_assignment.py start_assignment.py
@@ -255,7 +304,13 @@ src/flowmarshal/
 │   ├── remove_workspace.py   retirada conservadora
 │   ├── reconcile_workspaces.py
 │   ├── create_checkpoint.py handoff.py rebuild_state.py
-│   ├── queries.py workspace_queries.py
+│   ├── plan_authoring.py  generate / import / revise / regenerate
+│   ├── plan_revisions.py  escribe la revision y compensa si falla el evento
+│   ├── approve_plan.py    previsualiza, aprueba, rechaza
+│   ├── complete_assignment.py  solo para el agente falso
+│   ├── planning_context.py contexto acotado + lista blanca de ficheros
+│   ├── project_files.py   lee .flowmarshal/ del proyecto, a la defensiva
+│   ├── queries.py workspace_queries.py plan_queries.py
 │   ├── briefing.py        el prompt entregado a cada ejecucion
 │   ├── executions.py      reconstruye AgentExecution desde disco
 │   └── git_evidence.py    captura rama, HEAD, status y ambos diffs
@@ -267,6 +322,7 @@ src/flowmarshal/
 │   ├── event_store.py     JsonlEventStore, un lock por tarea
 │   ├── task_repository.py contrato y proyeccion en YAML
 │   ├── checkpoint_repository.py
+│   ├── plan_repository.py revisiones inmutables + verificacion de digest
 │   └── workspace_repository.py
 ├── processes/
 │   ├── executables.py     resolucion con PATHEXT
@@ -296,12 +352,13 @@ src/flowmarshal/
 │   ├── logging_setup.py
 │   └── commands/          doctor.py init.py config.py agent.py
 │                          task.py checkpoint.py handoff.py status.py logs.py
-│                          workspace.py
+│                          workspace.py plan.py
 └── ui/
     ├── console.py
     ├── tables.py           fase 1
     ├── task_tables.py      fase 2
-    └── workspace_tables.py fase 3
+    ├── workspace_tables.py fase 3
+    └── plan_tables.py      fase 4
 ```
 
 ---
@@ -412,6 +469,8 @@ desarrollador.
 | Event store | Directorios temporales | Secuencias, durabilidad, concurrencia, corrupción |
 | Proyección | Eventos construidos a mano | Transiciones válidas e imposibles, determinismo |
 | Rutas | Directorios temporales, junctions | Lista blanca, fingerprints, longitud, reparse points |
+| Planificación | Modelos construidos a mano | Grafo, solapamiento de rutas, severidades, digests |
+| Contexto | Repositorios temporales reales | Lista blanca de lectura, `.env` nunca leído, recortes |
 | Worktrees | Repositorios temporales reales | Aislamiento, commit base, compensación, retirada, reconciliación |
 | Integración Git | Repositorios temporales reales | Rama, HEAD desprendido, sin commits, evidencia de checkpoint |
 | CLI | `typer.testing.CliRunner` | Códigos de salida y salida por consola |
@@ -448,7 +507,12 @@ toque, no como huecos vacíos:
 - **Ejecución de agentes reales.** Solo `fake` implementa
   `ExecutableAgentAdapter`; los cuatro CLI siguen limitados a metadatos y
   diagnóstico hasta la fase 5.
-- Planificador y orquestador multiagente.
+- **Planificación con agentes reales.** El contrato `PlanningAgentAdapter`
+  existe y la fase 4 lo recorre entero, pero solo `fake` lo implementa: su
+  propuesta por defecto es una única asignación que hace todo. Un plan de verdad
+  se escribe a mano y se importa, hasta la fase 5.
+- Orquestador multiagente: ejecutar en paralelo los niveles que el plan declara
+  paralelizables.
 - Fusión de ramas y detección de conflictos. El workspace de integración se
   prepara vacío; `commit`, `merge` y `detect_conflicts` llegan en la fase 7.
 - Motor de verificación. El **modelo** `VerificationSuite` existe porque `init`
@@ -475,3 +539,6 @@ toque, no como huecos vacíos:
 | [0007](adr/0007-executable-agent-adapter.md) | `AgentAdapter` vs `ExecutableAgentAdapter` |
 | [0008](adr/0008-git-worktrees-as-isolation-boundary.md) | Worktrees como frontera de aislamiento |
 | [0009](adr/0009-assignment-and-workspace-lifecycles.md) | Asignación y workspace, ciclos distintos |
+| [0010](adr/0010-immutable-plan-revisions.md) | Revisiones de plan inmutables y verificables |
+| [0011](adr/0011-plan-approval-as-aggregate-event.md) | La aprobación es un único evento agregado |
+| [0012](adr/0012-planning-agent-adapter.md) | Planificar es una capacidad aparte |

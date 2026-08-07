@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from flowmarshal.domain.assignments import Assignment
 from flowmarshal.domain.clock import UtcDatetime
+from flowmarshal.domain.plans import PlanStatus, TaskPlan
 from flowmarshal.domain.workspaces import Workspace, WorkspaceKind
 
 __all__ = [
@@ -122,6 +123,7 @@ class TaskState(BaseModel):
     assignments: list[Assignment] = Field(default_factory=list)
     checkpoints: list[CheckpointRef] = Field(default_factory=list)
     workspaces: list[Workspace] = Field(default_factory=list)
+    plans: list[TaskPlan] = Field(default_factory=list)
 
     def assignment(self, assignment_id: str) -> Assignment | None:
         """Return the assignment with that id, or ``None``."""
@@ -148,6 +150,21 @@ class TaskState(BaseModel):
     def live_workspaces(self) -> tuple[Workspace, ...]:
         """Workspaces that have not been removed."""
         return tuple(item for item in self.workspaces if not item.is_removed)
+
+    def plan(self, plan_id: str) -> TaskPlan | None:
+        """Return the plan with that id, or ``None``."""
+        for candidate in self.plans:
+            if candidate.plan_id == plan_id:
+                return candidate
+        return None
+
+    @property
+    def approved_plan(self) -> TaskPlan | None:
+        """The approved plan, of which a task has at most one."""
+        for candidate in self.plans:
+            if candidate.status is PlanStatus.APPROVED:
+                return candidate
+        return None
 
     @property
     def integration_workspace(self) -> Workspace | None:

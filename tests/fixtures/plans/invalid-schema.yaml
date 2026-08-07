@@ -1,0 +1,12 @@
+# Not a plan at all: an unknown top-level field and no strategy. Rejected while
+# the file is read, before any validation rule is reached.
+schema_version: 1
+task_id: FM-20260806-TEMPLATE
+coordinator_agent: fake
+plan_of_attack: improvise
+
+assignments:
+  - key: everything
+    agent: fake
+    role: implementation
+    goal: Do the task

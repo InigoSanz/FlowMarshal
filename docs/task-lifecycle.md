@@ -1,15 +1,17 @@
 # Ciclo de vida de una tarea
 
 Cómo nace, avanza y se transfiere una tarea en FlowMarshal. Refleja lo
-implementado en las **fases 2 y 3**; lo que falta está marcado como tal.
+implementado en las **fases 2 a 4**; lo que falta está marcado como tal.
 
 El aislamiento —ramas, worktrees y su retirada— tiene documento propio:
-[`workspace-lifecycle.md`](workspace-lifecycle.md).
+[`workspace-lifecycle.md`](workspace-lifecycle.md). El reparto entre varios
+agentes, también: [`planning-lifecycle.md`](planning-lifecycle.md).
 
 Decisiones de fondo: [ADR-0006](adr/0006-event-log-and-state-projection.md),
 [ADR-0007](adr/0007-executable-agent-adapter.md),
-[ADR-0008](adr/0008-git-worktrees-as-isolation-boundary.md) y
-[ADR-0009](adr/0009-assignment-and-workspace-lifecycles.md).
+[ADR-0008](adr/0008-git-worktrees-as-isolation-boundary.md),
+[ADR-0009](adr/0009-assignment-and-workspace-lifecycles.md) y
+[ADR-0011](adr/0011-plan-approval-as-aggregate-event.md).
 
 ---
 
@@ -57,6 +59,24 @@ flowmarshal task start <id> --agent fake
 
 `--agent` y `--assignment` no se pueden combinar.
 
+### Con un plan por medio
+
+Desde la fase 4, `task assign` deja de ser la única forma de crear asignaciones:
+aprobar un plan crea todas las suyas de golpe, con sus dependencias, sus ámbitos
+de ruta y sus criterios de aceptación.
+
+```text
+flowmarshal plan generate <id>            PLAN_PROPOSED      no materializa nada
+flowmarshal plan approve  <id> --plan <p> --revision N --yes
+        │  PLAN_APPROVED
+        ▼
+   N asignaciones PENDING                 con depends_on entre ellas
+```
+
+A partir de ahí el flujo es el mismo —`workspace prepare`, `task start`— salvo
+que una asignación con dependencias sin cumplir **no arranca**:
+`task start` la rechaza y `task assignments` explica qué falta.
+
 En cualquier momento:
 
 ```powershell
@@ -91,6 +111,13 @@ La regla que lo gobierna todo: **nada imprescindible vive solo en
         │       ├── checkpoint.yaml
         │       ├── working.patch
         │       └── staged.patch
+        ├── plans\
+        │   └── PLAN-XXXXXXXX\
+        │       ├── plan.yaml            resumen regenerable
+        │       └── revisions\
+        │           ├── 0001.yaml        inmutable
+        │           └── 0001.context.yaml
+        ├── workspaces\  (fase 3: copia legible de cada worktree)
         ├── logs\        (fase 5: salida de los agentes)
         └── prompts\     (el briefing entregado a cada ejecución)
 ```
@@ -107,6 +134,8 @@ La regla que lo gobierna todo: **nada imprescindible vive solo en
 | Asignación | `ASG-XXXXXXXX` | `ASG-7K3MQ9WZ` |
 | Checkpoint | `CP-XXXXXXXX` | `CP-2VBN8HTR` |
 | Ejecución | `EXE-XXXXXXXX` | `EXE-QW4ZP1LM` |
+| Workspace | `WS-XXXXXXXX` | `WS-J5P4V136` |
+| Plan | `PLAN-XXXXXXXX` | `PLAN-7QK3M2XA` |
 
 El sufijo son 8 símbolos de un alfabeto base32 sin `I`, `L`, `O` ni `U`, para
 que un id se pueda leer en voz alta o reteclear sin ambigüedad. Son **aleatorios,
@@ -133,7 +162,7 @@ manipulado escape de la raíz de almacenamiento.
 
 | Estado | Significado |
 | --- | --- |
-| `PENDING` | Declarada, todavía sin worktree |
+| `PENDING` | Declarada, todavía sin worktree. Aquí nacen las asignaciones de un plan aprobado |
 | `READY` | Tiene rama y worktree; se puede arrancar. Aquí aterriza el destino de un relevo |
 | `RUNNING` | Hay una ejecución en curso, dentro del worktree |
 | `WAITING_FOR_USER` | Bloqueada esperando una decisión humana |
@@ -144,6 +173,15 @@ manipulado escape de la raíz de almacenamiento.
 
 Terminales: `COMPLETED`, `FAILED`, `HANDED_OFF`, `CANCELLED`. Desde ellos no hay
 transición posible, y por tanto tampoco relevo.
+
+### Preparación (readiness), que no es un estado
+
+Si una asignación puede arrancar **no se guarda**: se calcula a partir del estado
+actual de sus dependencias, porque una respuesta cacheada se quedaría obsoleta en
+cuanto una dependencia se moviera. `task assignments` la muestra en su propia
+columna, y solo `COMPLETED` satisface una dependencia — `HANDED_OFF` significa
+que el trabajo cambió de manos, no que esté hecho. Ver
+[`planning-lifecycle.md`](planning-lifecycle.md).
 
 ---
 
@@ -159,6 +197,11 @@ transición posible, y por tanto tampoco relevo.
 | `CHECKPOINT_CREATED` | Se persiste un checkpoint | checkpoint, asignación, agente, rama, HEAD, sucio, nº de archivos |
 | `WORKSPACE_REMOVED` | Se retira un worktree | workspace, ruta anterior, rama, si se borró, si fue forzado, estado previo, motivo |
 | `HANDOFF_COMPLETED` | Se transfiere una asignación | origen, su estado final, destino, agente destino, checkpoint, workspace, motivo |
+| `PLAN_PROPOSED` | Se registra la revisión 1 de un plan | plan, revisión, coordinador, candidatos, digest, ruta del artefacto, nº de asignaciones, errores y avisos, origen |
+| `PLAN_REVISED` | Llega una revisión nueva | plan, revisión anterior y nueva, digest, ruta, nº de asignaciones, errores y avisos, motivo, origen |
+| `PLAN_APPROVED` | Se aprueba una revisión | plan, revisión, digest, modo, **todas** las asignaciones ya con id, orden de integración, checks, avisos aceptados |
+| `PLAN_REJECTED` | Se descarta un plan | plan, revisión que se estaba viendo, motivo |
+| `ASSIGNMENT_COMPLETED` | Una asignación termina | asignación, agente, resumen, checkpoint (si lo hay) |
 
 Estructura común:
 
@@ -183,6 +226,11 @@ asignación. Solo se emite una vez por tarea.
 `HANDOFF_COMPLETED` lleva las dos partes. Si fuesen dos eventos, un fallo entre
 medias dejaría la proyección con un origen relevado hacia un destino
 inexistente. Con uno solo, ese estado no se puede observar.
+
+Vale lo mismo, y con más motivo, para `PLAN_APPROVED`: lleva **todas** las
+asignaciones del plan con sus identificadores ya resueltos, de modo que no existe
+ningún log en el que medio plan esté aprobado
+([ADR-0011](adr/0011-plan-approval-as-aggregate-event.md)).
 
 ---
 

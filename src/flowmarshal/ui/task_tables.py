@@ -16,9 +16,14 @@ from flowmarshal.application.rebuild_state import RebuildOutcome
 from flowmarshal.application.start_assignment import StartedAssignment
 from flowmarshal.domain.assignments import AssignmentStatus
 from flowmarshal.domain.events import (
+    AssignmentCompletedEvent,
     AssignmentCreatedEvent,
     AssignmentStartedEvent,
     CheckpointCreatedEvent,
+    PlanApprovedEvent,
+    PlanProposedEvent,
+    PlanRejectedEvent,
+    PlanRevisedEvent,
     TaskCreatedEvent,
     TaskEvent,
     TaskStatusChangedEvent,
@@ -332,6 +337,37 @@ def _summarise_event(event: TaskEvent) -> str:
             f"{started.assignment_id} on {started.agent_id} "
             f"(execution {started.execution_id}){where}"
         )
+
+    if isinstance(event, AssignmentCompletedEvent):
+        finished = event.payload
+        evidence = f", checkpoint {finished.checkpoint_id}" if finished.checkpoint_id else ""
+        return f"{finished.assignment_id} ({finished.agent_id}): {finished.summary}{evidence}"
+
+    if isinstance(event, PlanProposedEvent):
+        proposed = event.payload
+        return (
+            f"{proposed.plan_id} revision {proposed.revision} by {proposed.coordinator_agent} "
+            f"({proposed.source}), {proposed.assignment_count} assignment(s)"
+        )
+
+    if isinstance(event, PlanRevisedEvent):
+        revised = event.payload
+        why = f' - "{revised.reason}"' if revised.reason else ""
+        return (
+            f"{revised.plan_id} revision {revised.previous_revision} -> {revised.revision} "
+            f"({revised.source}){why}"
+        )
+
+    if isinstance(event, PlanApprovedEvent):
+        approved = event.payload
+        return (
+            f"{approved.plan_id} revision {approved.revision} approved, "
+            f"{len(approved.assignments)} assignment(s) created"
+        )
+
+    if isinstance(event, PlanRejectedEvent):
+        rejected = event.payload
+        return f'{rejected.plan_id} rejected at revision {rejected.revision} - "{rejected.reason}"'
 
     if isinstance(event, WorkspacePreparedEvent):
         prepared = event.payload

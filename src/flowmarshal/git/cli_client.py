@@ -176,6 +176,13 @@ class GitCliClient(GitClient):
             return 0
         return sum(1 for line in result.stdout.splitlines() if line.strip())
 
+    async def list_tracked_files(self, cwd: Path) -> tuple[str, ...]:
+        result = await self._git(["ls-files", "-z"], cwd=cwd)
+        if not result.succeeded:
+            raise GitCommandError("ls-files -z", _describe_failure(result), cwd=cwd)
+        # -z means no quoting, so paths with spaces or accents arrive verbatim.
+        return tuple(entry for entry in result.stdout.split("\0") if entry)
+
     # -- refs -------------------------------------------------------------- #
 
     async def is_valid_branch_name(self, name: str) -> bool:

@@ -11,6 +11,7 @@ from enum import StrEnum
 from pydantic import BaseModel, ConfigDict, Field
 
 from flowmarshal.domain.clock import UtcDatetime
+from flowmarshal.domain.path_claims import PathClaim
 
 __all__ = [
     "TERMINAL_ASSIGNMENT_STATUSES",
@@ -108,6 +109,33 @@ class Assignment(BaseModel):
     """Checkpoint that carries the context handed over."""
 
     handoff_reason: str | None = None
+
+    # -- planning provenance, absent on manually created assignments ------- #
+
+    plan_id: str | None = None
+    plan_revision: int | None = None
+    plan_assignment_key: str | None = None
+    """The key this assignment had in the plan, kept so a materialised
+    assignment can be traced back to the proposal it came from."""
+
+    depends_on: list[str] = Field(default_factory=list)
+    """Real assignment ids that must complete first.
+
+    Only the edges are stored. Whether an assignment may start is *derived*
+    from the state of these, never cached, so it cannot drift.
+    """
+
+    path_claims: list[PathClaim] = Field(default_factory=list)
+    acceptance_criteria: list[str] = Field(default_factory=list)
+    verification_checks: list[str] = Field(default_factory=list)
+
+    completion_summary: str | None = None
+    """What the assignment reported on completion."""
+
+    @property
+    def is_planned(self) -> bool:
+        """True when this assignment was materialised from an approved plan."""
+        return self.plan_id is not None
 
     @property
     def is_terminal(self) -> bool:

@@ -22,6 +22,11 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 from flowmarshal.domain.assignments import AssignmentStatus
 from flowmarshal.domain.clock import Clock, UtcDatetime
 from flowmarshal.domain.ids import IdGenerator
+from flowmarshal.domain.plans import (
+    ApprovedAssignmentMapping,
+    IntegrationStrategy,
+    PlanExecutionMode,
+)
 from flowmarshal.domain.tasks import TaskStatus
 from flowmarshal.domain.workspaces import WorkspaceKind
 
@@ -30,6 +35,8 @@ __all__ = [
     "LOCAL_USER",
     "TASK_EVENT_ADAPTER",
     "ActorType",
+    "AssignmentCompletedEvent",
+    "AssignmentCompletedPayload",
     "AssignmentCreatedEvent",
     "AssignmentCreatedPayload",
     "AssignmentStartedEvent",
@@ -41,6 +48,14 @@ __all__ = [
     "EventType",
     "HandoffCompletedEvent",
     "HandoffCompletedPayload",
+    "PlanApprovedEvent",
+    "PlanApprovedPayload",
+    "PlanProposedEvent",
+    "PlanProposedPayload",
+    "PlanRejectedEvent",
+    "PlanRejectedPayload",
+    "PlanRevisedEvent",
+    "PlanRevisedPayload",
     "TaskCreatedEvent",
     "TaskCreatedPayload",
     "TaskEvent",
@@ -69,10 +84,15 @@ class EventType(StrEnum):
     TASK_STATUS_CHANGED = "TASK_STATUS_CHANGED"
     ASSIGNMENT_CREATED = "ASSIGNMENT_CREATED"
     ASSIGNMENT_STARTED = "ASSIGNMENT_STARTED"
+    ASSIGNMENT_COMPLETED = "ASSIGNMENT_COMPLETED"
     WORKSPACE_PREPARED = "WORKSPACE_PREPARED"
     WORKSPACE_REMOVED = "WORKSPACE_REMOVED"
     CHECKPOINT_CREATED = "CHECKPOINT_CREATED"
     HANDOFF_COMPLETED = "HANDOFF_COMPLETED"
+    PLAN_PROPOSED = "PLAN_PROPOSED"
+    PLAN_REVISED = "PLAN_REVISED"
+    PLAN_APPROVED = "PLAN_APPROVED"
+    PLAN_REJECTED = "PLAN_REJECTED"
 
 
 class ActorType(StrEnum):
@@ -169,6 +189,101 @@ class WorkspacePreparedPayload(BaseModel):
 
     verified: bool = False
     """True when git confirmed the worktree, its branch and its HEAD."""
+
+
+class AssignmentCompletedPayload(BaseModel):
+    """An assignment finished its work."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    assignment_id: str = Field(min_length=1)
+    agent_id: str = Field(min_length=1)
+    summary: str = Field(min_length=1, max_length=4000)
+    checkpoint_id: str | None = None
+    """Evidence captured at completion, when there is any."""
+
+
+class PlanProposedPayload(BaseModel):
+    """A plan was proposed. Nothing is materialised by this."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    plan_id: str = Field(min_length=1)
+    revision: int = Field(ge=1)
+    coordinator_agent: str = Field(min_length=1)
+    candidate_agents: list[str] = Field(default_factory=list)
+    digest: str = Field(min_length=1)
+    artifact_path: str = Field(min_length=1)
+    """Relative to the task directory, so the projection stays portable."""
+
+    summary: str = ""
+    assignment_count: int = Field(default=0, ge=0)
+    error_count: int = Field(default=0, ge=0)
+    warning_count: int = Field(default=0, ge=0)
+    source: str = "planner"
+    """``planner`` or ``import``, so the history says where the plan came from."""
+
+
+class PlanRevisedPayload(BaseModel):
+    """A new revision replaced the previous one as the head of a plan."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    plan_id: str = Field(min_length=1)
+    previous_revision: int = Field(ge=1)
+    revision: int = Field(ge=1)
+    digest: str = Field(min_length=1)
+    artifact_path: str = Field(min_length=1)
+    summary: str = ""
+    assignment_count: int = Field(default=0, ge=0)
+    error_count: int = Field(default=0, ge=0)
+    warning_count: int = Field(default=0, ge=0)
+    reason: str | None = None
+    source: str = "revise"
+
+
+class PlanApprovedPayload(BaseModel):
+    """A revision was approved and its assignments materialised.
+
+    One event, every assignment. Emitting an ``ASSIGNMENT_CREATED`` per
+    assignment would leave a window where a crash materialised half a plan, and
+    half a plan is not a plan (ADR-0011).
+
+    It carries everything the projector needs, so the projector never has to
+    read a file to rebuild the assignments.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    plan_id: str = Field(min_length=1)
+    revision: int = Field(ge=1)
+    digest: str = Field(min_length=1)
+    coordinator_agent: str = Field(min_length=1)
+
+    strategy_summary: str = ""
+    execution_mode: PlanExecutionMode = PlanExecutionMode.SINGLE
+
+    assignments: list[ApprovedAssignmentMapping] = Field(min_length=1)
+    """Planned keys resolved to real ids, with dependencies already translated."""
+
+    integration_strategy: IntegrationStrategy = IntegrationStrategy.MERGE
+    integration_order: list[str] = Field(default_factory=list)
+    """Real assignment ids, in the declared integration order."""
+
+    required_checks: list[str] = Field(default_factory=list)
+    accepted_warnings: int = Field(default=0, ge=0)
+
+
+class PlanRejectedPayload(BaseModel):
+    """A plan was turned down. Its artefacts are kept."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    plan_id: str = Field(min_length=1)
+    revision: int = Field(ge=1)
+    """The revision the user was looking at when they rejected it."""
+
+    reason: str = Field(min_length=1, max_length=2000)
 
 
 class WorkspaceRemovedPayload(BaseModel):
@@ -293,6 +408,49 @@ class AssignmentStartedEvent(TaskEventBase):
         return self.payload.agent_id
 
 
+class AssignmentCompletedEvent(TaskEventBase):
+    """An assignment finished its work."""
+
+    event_type: Literal[EventType.ASSIGNMENT_COMPLETED] = EventType.ASSIGNMENT_COMPLETED
+    payload: AssignmentCompletedPayload
+
+    @property
+    def agent_id(self) -> str | None:
+        return self.payload.agent_id
+
+
+class PlanProposedEvent(TaskEventBase):
+    """A plan was proposed."""
+
+    event_type: Literal[EventType.PLAN_PROPOSED] = EventType.PLAN_PROPOSED
+    payload: PlanProposedPayload
+
+    @property
+    def agent_id(self) -> str | None:
+        return self.payload.coordinator_agent
+
+
+class PlanRevisedEvent(TaskEventBase):
+    """A plan gained a new revision."""
+
+    event_type: Literal[EventType.PLAN_REVISED] = EventType.PLAN_REVISED
+    payload: PlanRevisedPayload
+
+
+class PlanApprovedEvent(TaskEventBase):
+    """A revision was approved and its assignments materialised, all at once."""
+
+    event_type: Literal[EventType.PLAN_APPROVED] = EventType.PLAN_APPROVED
+    payload: PlanApprovedPayload
+
+
+class PlanRejectedEvent(TaskEventBase):
+    """A plan was turned down."""
+
+    event_type: Literal[EventType.PLAN_REJECTED] = EventType.PLAN_REJECTED
+    payload: PlanRejectedPayload
+
+
 class WorkspacePreparedEvent(TaskEventBase):
     """A worktree was created and verified."""
 
@@ -335,10 +493,15 @@ TaskEvent = Annotated[
     | TaskStatusChangedEvent
     | AssignmentCreatedEvent
     | AssignmentStartedEvent
+    | AssignmentCompletedEvent
     | WorkspacePreparedEvent
     | WorkspaceRemovedEvent
     | CheckpointCreatedEvent
-    | HandoffCompletedEvent,
+    | HandoffCompletedEvent
+    | PlanProposedEvent
+    | PlanRevisedEvent
+    | PlanApprovedEvent
+    | PlanRejectedEvent,
     Field(discriminator="event_type"),
 ]
 
@@ -406,6 +569,83 @@ class TaskEventFactory:
 
         def build(sequence: int) -> TaskEvent:
             return AssignmentCreatedEvent(
+                sequence=sequence,
+                event_id=self._ids.new_event_id(),
+                task_id=task_id,
+                occurred_at=self._clock.now(),
+                actor=self._actor,
+                payload=payload,
+            )
+
+        return build
+
+    def assignment_completed(
+        self, task_id: str, payload: AssignmentCompletedPayload
+    ) -> EventBuilder:
+        """Builder for :class:`AssignmentCompletedEvent`."""
+
+        def build(sequence: int) -> TaskEvent:
+            return AssignmentCompletedEvent(
+                sequence=sequence,
+                event_id=self._ids.new_event_id(),
+                task_id=task_id,
+                occurred_at=self._clock.now(),
+                actor=self._actor,
+                payload=payload,
+            )
+
+        return build
+
+    def plan_proposed(self, task_id: str, payload: PlanProposedPayload) -> EventBuilder:
+        """Builder for :class:`PlanProposedEvent`."""
+
+        def build(sequence: int) -> TaskEvent:
+            return PlanProposedEvent(
+                sequence=sequence,
+                event_id=self._ids.new_event_id(),
+                task_id=task_id,
+                occurred_at=self._clock.now(),
+                actor=self._actor,
+                payload=payload,
+            )
+
+        return build
+
+    def plan_revised(self, task_id: str, payload: PlanRevisedPayload) -> EventBuilder:
+        """Builder for :class:`PlanRevisedEvent`."""
+
+        def build(sequence: int) -> TaskEvent:
+            return PlanRevisedEvent(
+                sequence=sequence,
+                event_id=self._ids.new_event_id(),
+                task_id=task_id,
+                occurred_at=self._clock.now(),
+                actor=self._actor,
+                payload=payload,
+            )
+
+        return build
+
+    def plan_approved(self, task_id: str, payload: PlanApprovedPayload) -> EventBuilder:
+        """Builder for :class:`PlanApprovedEvent`."""
+
+        def build(sequence: int) -> TaskEvent:
+            return PlanApprovedEvent(
+                sequence=sequence,
+                event_id=self._ids.new_event_id(),
+                task_id=task_id,
+                occurred_at=self._clock.now(),
+                actor=self._actor,
+                payload=payload,
+            )
+
+        return build
+
+    def plan_rejected(self, task_id: str, payload: PlanRejectedPayload) -> EventBuilder:
+        """Builder for :class:`PlanRejectedEvent`."""
+
+        def build(sequence: int) -> TaskEvent:
+            return PlanRejectedEvent(
                 sequence=sequence,
                 event_id=self._ids.new_event_id(),
                 task_id=task_id,

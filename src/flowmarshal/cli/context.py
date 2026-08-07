@@ -37,6 +37,7 @@ from flowmarshal.projection.task_projector import TaskProjector
 from flowmarshal.storage.checkpoint_repository import FileSystemCheckpointRepository
 from flowmarshal.storage.event_store import JsonlEventStore
 from flowmarshal.storage.layout import StorageLayout
+from flowmarshal.storage.plan_repository import FileSystemPlanRepository, PlanRepository
 from flowmarshal.storage.task_repository import FileSystemTaskRepository
 from flowmarshal.storage.workspace_paths import WORKTREE_DIRNAME, WorkspacePathPolicy
 from flowmarshal.storage.workspace_repository import FileSystemWorkspaceRepository
@@ -64,6 +65,9 @@ class AppContext:
 
     workspace_paths: WorkspacePathPolicy
     """Where worktrees go, and the whitelist guarding destructive operations."""
+
+    plans: PlanRepository
+    """Immutable plan revision artefacts."""
 
     @property
     def config(self) -> FlowMarshalConfig:
@@ -136,6 +140,7 @@ def build_context(
         layout=layout,
         services=services,
         workspace_paths=workspace_paths,
+        plans=FileSystemPlanRepository(layout),
     )
 
 

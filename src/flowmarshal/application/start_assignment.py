@@ -14,10 +14,12 @@ from flowmarshal.domain.assignments import Assignment, AssignmentStatus
 from flowmarshal.domain.branch_policy import BranchNamePolicy
 from flowmarshal.domain.events import AssignmentStartedPayload, TaskStatusChangedPayload
 from flowmarshal.domain.execution import AgentExecution, AgentExecutionRequest
+from flowmarshal.domain.readiness import AssignmentReadiness, evaluate_readiness
 from flowmarshal.domain.tasks import TaskState, TaskStatus
 from flowmarshal.domain.workspaces import Workspace
 from flowmarshal.errors import (
     AssignmentNotFoundError,
+    AssignmentNotReadyError,
     AssignmentNotTransferableError,
     WorkspaceError,
 )
@@ -123,6 +125,14 @@ class StartAssignmentService:
                 f"Assignment {assignment_id} is already RUNNING. Create a handoff if another "
                 f"session should take over."
             )
+
+        # A planned assignment waits for its dependencies. The workspace may be
+        # prepared beforehand; starting the agent may not.
+        report = evaluate_readiness(
+            assignment, {item.assignment_id: item for item in state.assignments}
+        )
+        if report.readiness is AssignmentReadiness.WAITING_FOR_DEPENDENCIES:
+            raise AssignmentNotReadyError(assignment_id, report.pending_dependencies)
 
         workspace = self._require_workspace(state, task_id, assignment)
         adapter = services.executable_agent(assignment.agent_id)

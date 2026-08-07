@@ -1,0 +1,81 @@
+# A plan that passes validation cleanly, provided the project defines a
+# verification check named "tests" and two acceptance criteria.
+#
+# The task id is a placeholder: the test suite rewrites it to the id of the
+# task actually being planned (see the ``plan_fixture`` fixture).
+schema_version: 1
+task_id: FM-20260806-TEMPLATE
+coordinator_agent: fake
+candidate_agents:
+  - fake
+
+strategy:
+  summary: Split the API and the web client, then document both
+  execution_mode: HYBRID
+  rationale: >-
+    The API and the client live in separate trees and share no files, so they
+    can be built at the same time. Documentation needs both to exist first.
+
+assignments:
+  - key: api
+    agent: fake
+    role: backend implementation
+    goal: Expose the orders endpoint
+    deliverables:
+      - The endpoint and its unit tests
+    path_claims:
+      - pattern: src/api/**
+        mode: OWNER
+      - pattern: docs/api.md
+        mode: READ_ONLY
+    acceptance_criteria:
+      - AC-001
+
+  - key: web
+    agent: fake
+    role: frontend implementation
+    goal: Consume the orders endpoint from the client
+    deliverables:
+      - The orders screen
+    path_claims:
+      - pattern: src/web/**
+        mode: OWNER
+    acceptance_criteria:
+      - AC-002
+
+  - key: docs
+    agent: fake
+    role: documentation
+    goal: Document the endpoint and the screen
+    deliverables:
+      - An updated docs/api.md
+    depends_on:
+      - api
+      - web
+    path_claims:
+      - pattern: docs/**
+        mode: OWNER
+
+integration:
+  strategy: MERGE
+  order:
+    - api
+    - web
+    - docs
+
+verification:
+  required_checks:
+    - tests
+  assignment_checks:
+    api:
+      - tests
+    web:
+      - tests
+
+risks:
+  - severity: LOW
+    description: The two trees may end up disagreeing about the payload shape
+    mitigation: The documentation assignment reads both before writing
+
+assumptions:
+  - The API and the client are developed in the same repository

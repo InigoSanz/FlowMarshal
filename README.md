@@ -15,14 +15,18 @@ equipo:
 FlowMarshal **no** usa las API de los proveedores ni gestiona sus tokens. Ejecuta
 los comandos locales con las sesiones y suscripciones que ya tienes.
 
-> **Estado: fase 3.** Sobre la base de las fases 1 y 2 (diagnóstico,
-> configuración, tareas, eventos append-only, checkpoints y relevo) se añade el
-> aislamiento real: cada línea de trabajo obtiene su propia rama y su propio Git
-> worktree, y el checkout del usuario no se modifica nunca.
+> **Estado: fase 4.** Sobre la base de las fases 1 a 3 (diagnóstico,
+> configuración, tareas, eventos append-only, checkpoints, relevo y worktrees
+> aislados) se añade la **planificación**: proponer cómo repartir una tarea entre
+> varios agentes, validarlo, revisarlo y aprobarlo. Un plan es una propuesta;
+> hasta que se aprueba una revisión concreta no existe ninguna asignación,
+> ninguna rama y ningún proceso.
 >
 > Todavía **no** se ejecutan `claude`, `codex`, `agent` ni `agy`: el único agente
-> ejecutable es el interno `fake`. Tampoco hay planificación, ejecución
-> paralela gestionada, integración de ramas ni sesión interactiva PTY. Consulta
+> ejecutable —y el único que sabe planificar— es el interno `fake`, cuya
+> propuesta por defecto es deliberadamente simple. Un plan de verdad se escribe a
+> mano y se importa. Tampoco hay ejecución paralela gestionada, integración de
+> ramas, motor de verificación ni sesión interactiva PTY. Consulta
 > [`docs/backlog.md`](docs/backlog.md) para el plan por fases.
 
 ---
@@ -142,6 +146,34 @@ uv run flowmarshal workspace remove FM-20260806-A1B2C3D4 --workspace WS-2VBN8HTR
 
 # Preparar la rama de integracion (fase 7 la usara para fusionar)
 uv run flowmarshal workspace prepare-integration FM-20260806-A1B2C3D4
+
+# --- Planificacion y reparto (fase 4) ---
+
+# Pedir una propuesta. No crea nada: es un documento
+uv run flowmarshal plan generate FM-20260806-A1B2C3D4 --coordinator fake
+
+# O escribir el plan a mano e importarlo
+uv run flowmarshal plan import FM-20260806-A1B2C3D4 --file plan.yaml
+
+# Leer, validar y ver los niveles paralelizables
+uv run flowmarshal plan list FM-20260806-A1B2C3D4
+uv run flowmarshal plan show FM-20260806-A1B2C3D4 --plan PLAN-7QK3M2XA
+uv run flowmarshal plan validate FM-20260806-A1B2C3D4 --plan PLAN-7QK3M2XA --strict
+uv run flowmarshal plan graph FM-20260806-A1B2C3D4 --plan PLAN-7QK3M2XA
+
+# Corregir: cada cambio es una revision nueva, la anterior no se toca
+uv run flowmarshal plan revise FM-20260806-A1B2C3D4 --plan PLAN-7QK3M2XA --file plan.yaml --reason "Dividir por capas"
+uv run flowmarshal plan regenerate FM-20260806-A1B2C3D4 --plan PLAN-7QK3M2XA
+
+# Aprobar una revision CONCRETA: aqui nacen las asignaciones, todas a la vez
+uv run flowmarshal plan approve FM-20260806-A1B2C3D4 --plan PLAN-7QK3M2XA --revision 2 --yes
+uv run flowmarshal plan reject FM-20260806-A1B2C3D4 --plan PLAN-7QK3M2XA --reason "Prefiero por capas"
+
+# Ver que puede arrancar y que espera a que
+uv run flowmarshal task assignments FM-20260806-A1B2C3D4
+
+# Cerrar una asignacion del agente falso (solo desarrollo)
+uv run flowmarshal task complete-assignment FM-20260806-A1B2C3D4 --assignment ASG-7K3MQ9WZ --summary "Endpoint listo"
 ```
 
 Añade `--verbose` a cualquier comando para activar logs de depuración:
@@ -336,6 +368,7 @@ trabajo obtiene un worktree aislado:
 │   ├── state.yaml       proyeccion, reconstruible en cualquier momento
 │   ├── events.jsonl     historial canonico, append-only
 │   ├── checkpoints\
+│   ├── plans\           revisiones inmutables, una por propuesta
 │   ├── workspaces\      metadatos auxiliares, uno por workspace
 │   ├── logs\
 │   └── prompts\
@@ -361,6 +394,23 @@ Detalles completos en [`docs/task-lifecycle.md`](docs/task-lifecycle.md),
 [`docs/workspace-lifecycle.md`](docs/workspace-lifecycle.md),
 [`docs/worktree-safety.md`](docs/worktree-safety.md) y
 [`docs/checkpoint-format.md`](docs/checkpoint-format.md).
+
+### Planes
+
+Un plan reparte una tarea entre varios agentes, y **es solo una propuesta**:
+mientras no se apruebe una revisión concreta no existe ninguna asignación,
+ninguna rama, ningún worktree y ningún proceso.
+
+Cada revisión se escribe una vez y no se toca nunca más; su digest es el SHA-256
+de los bytes del fichero, comprobable con `Get-FileHash`. Aprobar emite **un solo
+evento** con todas las asignaciones dentro, así que no existe ningún estado en el
+que medio plan esté aprobado. Un error de validación —un ciclo de dependencias,
+dos agentes dueños del mismo directorio— **no se puede saltar con ningún flag**.
+
+Detalles en [`docs/planning-lifecycle.md`](docs/planning-lifecycle.md),
+[`docs/plan-schema.md`](docs/plan-schema.md),
+[`docs/path-ownership.md`](docs/path-ownership.md) y
+[`docs/planning-context.md`](docs/planning-context.md).
 
 ### Configuración de workspaces
 
@@ -417,7 +467,11 @@ está disponible.
 | [`docs/workspace-lifecycle.md`](docs/workspace-lifecycle.md) | Ramas, worktrees y aislamiento |
 | [`docs/worktree-safety.md`](docs/worktree-safety.md) | Qué protege la retirada de un worktree |
 | [`docs/checkpoint-format.md`](docs/checkpoint-format.md) | Qué guarda un checkpoint y por qué |
-| [`docs/backlog.md`](docs/backlog.md) | Fases 4 a 8 |
+| [`docs/planning-lifecycle.md`](docs/planning-lifecycle.md) | Proponer, validar, revisar y aprobar un plan |
+| [`docs/plan-schema.md`](docs/plan-schema.md) | Formato de un plan, campo a campo |
+| [`docs/path-ownership.md`](docs/path-ownership.md) | Cómo se detecta que dos agentes chocarían |
+| [`docs/planning-context.md`](docs/planning-context.md) | Qué ve un planificador de tu repositorio |
+| [`docs/backlog.md`](docs/backlog.md) | Fases 5 a 8 |
 | [`docs/pty-host.md`](docs/pty-host.md) | Contrato del host PTY en .NET |
 | [`docs/adr/`](docs/adr/) | Decisiones de arquitectura |
 

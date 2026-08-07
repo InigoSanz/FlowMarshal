@@ -1,0 +1,42 @@
+# Two assignments claiming ownership of the same tree: exactly the situation
+# that would have both agents editing the same files.
+schema_version: 1
+task_id: FM-20260806-TEMPLATE
+coordinator_agent: fake
+candidate_agents:
+  - fake
+
+strategy:
+  summary: Two agents on the API at the same time
+  execution_mode: PARALLEL
+
+assignments:
+  - key: api
+    agent: fake
+    role: backend implementation
+    goal: Expose the orders endpoint
+    deliverables:
+      - The endpoint
+    path_claims:
+      - pattern: src/api/**
+        mode: OWNER
+    acceptance_criteria:
+      - AC-001
+
+  - key: api-tests
+    agent: fake
+    role: backend implementation
+    goal: Test the orders endpoint
+    deliverables:
+      - The endpoint tests
+    path_claims:
+      - pattern: src/api/orders.py
+        mode: OWNER
+    acceptance_criteria:
+      - AC-002
+
+integration:
+  strategy: MERGE
+  order:
+    - api
+    - api-tests

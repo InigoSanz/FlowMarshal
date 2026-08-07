@@ -7,13 +7,16 @@ from typing import Annotated
 
 import typer
 
+from flowmarshal.application.complete_assignment import CompleteAssignmentService
 from flowmarshal.application.create_assignment import CreateAssignmentService
 from flowmarshal.application.create_task import CreateTaskService, NewTaskRequest
+from flowmarshal.application.plan_queries import ListAssignmentsService
 from flowmarshal.application.queries import ListTasksService, ShowTaskService
 from flowmarshal.application.rebuild_state import RebuildTaskStateService
 from flowmarshal.application.start_assignment import StartAssignmentService
 from flowmarshal.cli.context import build_context, handled_errors
 from flowmarshal.ui.console import build_console
+from flowmarshal.ui.plan_tables import render_assignments, render_completed_assignment
 from flowmarshal.ui.task_tables import (
     render_rebuild,
     render_task_created,
@@ -178,6 +181,60 @@ def start(
         )
 
     render_started_in_workspace(console, started)
+
+
+@task_app.command("assignments")
+def assignments(
+    task_id: Annotated[str, typer.Argument(help="Task whose assignments to list.")],
+) -> None:
+    """List the assignments of a task with their derived readiness.
+
+    Readiness is computed from the current state of the dependencies rather than
+    stored, so it cannot drift: an assignment is ready when everything it waits
+    on is COMPLETED and it has a workspace.
+    """
+    console = build_console()
+
+    with handled_errors(console):
+        context = build_context()
+        views = asyncio.run(ListAssignmentsService(context.services).execute(task_id))
+
+    render_assignments(console, views)
+
+
+@task_app.command("complete-assignment")
+def complete_assignment(
+    task_id: Annotated[str, typer.Argument(help="Task the assignment belongs to.")],
+    assignment: Annotated[
+        str,
+        typer.Option("--assignment", "-a", help="Assignment to complete."),
+    ],
+    summary: Annotated[
+        str,
+        typer.Option("--summary", help="What the assignment produced."),
+    ],
+    checkpoint: Annotated[
+        bool,
+        typer.Option("--checkpoint", help="Capture a checkpoint before completing."),
+    ] = False,
+) -> None:
+    """Mark a running ``fake`` assignment complete, unblocking what waits on it.
+
+    A development tool, not a feature. It is limited to the built-in fake agent
+    on purpose: FlowMarshal decides a real agent is finished from verification,
+    never from an assertion. Real execution arrives in phase 5.
+    """
+    console = build_console()
+
+    with handled_errors(console):
+        context = build_context()
+        completed = asyncio.run(
+            CompleteAssignmentService(context.services).execute(
+                task_id, assignment, summary=summary, with_checkpoint=checkpoint
+            )
+        )
+
+    render_completed_assignment(console, completed)
 
 
 @task_app.command("rebuild-state")

@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+import yaml
 
 from flowmarshal.agents.base import ExecutableResolver
 from flowmarshal.agents.fake import FakeAgentAdapter
@@ -26,6 +27,15 @@ from flowmarshal.domain.clock import FixedClock
 from flowmarshal.domain.events import TaskEventFactory
 from flowmarshal.domain.git import GitClient
 from flowmarshal.domain.ids import SequentialIdGenerator
+from flowmarshal.domain.path_claims import PathClaim, PathClaimMode
+from flowmarshal.domain.plans import (
+    IntegrationPlan,
+    PlanDocument,
+    PlanExecutionMode,
+    PlannedAssignment,
+    PlanStrategy,
+    VerificationStrategy,
+)
 from flowmarshal.domain.process import ProcessRequest
 from flowmarshal.git.cli_client import GitCliClient
 from flowmarshal.processes.asyncio_runner import AsyncioProcessRunner
@@ -35,6 +45,7 @@ from flowmarshal.projection.task_projector import TaskProjector
 from flowmarshal.storage.checkpoint_repository import FileSystemCheckpointRepository
 from flowmarshal.storage.event_store import JsonlEventStore
 from flowmarshal.storage.layout import StorageLayout
+from flowmarshal.storage.plan_repository import FileSystemPlanRepository
 from flowmarshal.storage.task_repository import FileSystemTaskRepository
 from flowmarshal.storage.workspace_paths import WORKTREE_DIRNAME, WorkspacePathPolicy
 from flowmarshal.storage.workspace_repository import FileSystemWorkspaceRepository
@@ -236,6 +247,134 @@ def services_factory(
             event_factory=TaskEventFactory(fixed_clock, sequential_ids),
             workspace_paths=paths or workspace_paths,
         )
+
+    return build
+
+
+# --------------------------------------------------------------------------- #
+# Phase 4: planning
+# --------------------------------------------------------------------------- #
+
+#: The task id written into the checked-in plan fixtures. Rewritten per test,
+#: because a plan belongs to exactly one task and task ids are generated.
+PLAN_TEMPLATE_TASK_ID = "FM-20260806-TEMPLATE"
+
+PLAN_FIXTURES_DIR = FIXTURES_DIR / "plans"
+
+
+@pytest.fixture
+def plan_repository(storage_layout: StorageLayout) -> FileSystemPlanRepository:
+    """Plan artefacts under the temporary storage root."""
+    return FileSystemPlanRepository(storage_layout)
+
+
+@pytest.fixture
+def plan_fixture(tmp_path: Path):
+    """Copy a checked-in plan fixture, retargeted at a real task.
+
+    The files under ``tests/fixtures/plans`` are readable documents rather than
+    string templates; only the placeholder task id is substituted.
+    """
+
+    def build(name: str, task_id: str) -> Path:
+        source = PLAN_FIXTURES_DIR / name
+        text = source.read_text(encoding="utf-8").replace(PLAN_TEMPLATE_TASK_ID, task_id)
+        target = tmp_path / "plans" / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+        return target
+
+    return build
+
+
+@pytest.fixture
+def planned_assignment_factory():
+    """Build a :class:`PlannedAssignment` with sensible defaults."""
+
+    def build(
+        key: str,
+        *,
+        agent: str = "fake",
+        role: str = "implementation",
+        goal: str | None = None,
+        depends_on: Sequence[str] = (),
+        owns: Sequence[str] = (),
+        reads: Sequence[str] = (),
+        acceptance_criteria: Sequence[str] = (),
+        deliverables: Sequence[str] | None = None,
+    ) -> PlannedAssignment:
+        claims = [PathClaim(pattern=item, mode=PathClaimMode.OWNER) for item in owns]
+        claims.extend(PathClaim(pattern=item, mode=PathClaimMode.READ_ONLY) for item in reads)
+        return PlannedAssignment(
+            key=key,
+            agent=agent,
+            role=role,
+            goal=goal or f"Do the {key} part",
+            deliverables=list(deliverables if deliverables is not None else [f"{key} output"]),
+            depends_on=list(depends_on),
+            path_claims=claims,
+            acceptance_criteria=list(acceptance_criteria),
+        )
+
+    return build
+
+
+@pytest.fixture
+def plan_document_factory(planned_assignment_factory):
+    """Build a :class:`PlanDocument` around a set of planned assignments."""
+
+    def build(
+        task_id: str,
+        *,
+        assignments: Sequence[PlannedAssignment] | None = None,
+        coordinator_agent: str = "fake",
+        candidate_agents: Sequence[str] = ("fake",),
+        execution_mode: PlanExecutionMode = PlanExecutionMode.SINGLE,
+        summary: str = "One assignment covering the whole task",
+        integration: IntegrationPlan | None = None,
+        verification: VerificationStrategy | None = None,
+    ) -> PlanDocument:
+        items = list(
+            assignments
+            if assignments is not None
+            else [planned_assignment_factory("implementation", owns=["src/**"])]
+        )
+        return PlanDocument(
+            task_id=task_id,
+            coordinator_agent=coordinator_agent,
+            candidate_agents=list(candidate_agents),
+            strategy=PlanStrategy(summary=summary, execution_mode=execution_mode),
+            assignments=items,
+            integration=integration
+            if integration is not None
+            else IntegrationPlan(order=[item.key for item in items]),
+            verification=verification if verification is not None else VerificationStrategy(),
+        )
+
+    return build
+
+
+@pytest.fixture
+def verification_suite_file():
+    """Write a ``.flowmarshal/verification.yaml`` defining named checks.
+
+    The commands are never executed in phase 4; they exist so a plan can name a
+    check that really is defined.
+    """
+
+    def build(project_root: Path, *names: str) -> Path:
+        directory = project_root / ".flowmarshal"
+        directory.mkdir(parents=True, exist_ok=True)
+        target = directory / "verification.yaml"
+        suite = {
+            "version": 1,
+            "commands": [
+                {"name": name or "tests", "command": ["cmd.exe", "/c", "echo", name]}
+                for name in (names or ("tests",))
+            ],
+        }
+        target.write_text(yaml.safe_dump(suite, sort_keys=True), encoding="utf-8")
+        return target
 
     return build
 

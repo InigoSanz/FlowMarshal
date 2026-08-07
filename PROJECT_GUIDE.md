@@ -1,6 +1,6 @@
 # FlowMarshal — Guía maestra del proyecto
 
-> **Estado del proyecto: fases 1, 2 y 3 completadas.**
+> **Estado del proyecto: fases 1, 2, 3 y 4 completadas.**
 >
 > **Fase 1:** `--version`, `doctor`, `init`, `config show`, `agent list`,
 > `agent probe`, las abstracciones `ProcessRunner`, `AgentAdapter`,
@@ -17,12 +17,22 @@
 > su propio Git worktree, creado desde el commit base registrado. El checkout
 > del usuario no se modifica nunca; un relevo reutiliza el mismo worktree.
 >
-> **Importante:** todavía **no se ejecutan** `claude`, `codex`, `agent` ni
-> `agy`. El único agente ejecutable es el interno `fake` (ADR-0007). La
-> ejecución real llega en la fase 5.
+> **Fase 4:** `plan generate/import/list/show/validate/revise/regenerate/approve/
+> reject/graph`, `task assignments` y `task complete-assignment`. Un plan es una
+> propuesta: hasta que se aprueba una revisión concreta no existe ninguna
+> asignación, ninguna rama y ningún proceso. Las revisiones son inmutables y su
+> digest es verificable; aprobar emite un único evento con todas las
+> asignaciones (ADR-0010, ADR-0011, ADR-0012).
 >
-> No implementado: planificación, ejecución multiagente gestionada, PTY
-> interactivo, integración de ramas, verificación y Docker Compose. Consulta
+> **Importante:** todavía **no se ejecutan** `claude`, `codex`, `agent` ni
+> `agy`. El único agente ejecutable —y el único que implementa el contrato de
+> planificación— es el interno `fake` (ADR-0007, ADR-0012). Su propuesta por
+> defecto es deliberadamente simple: una asignación que hace todo. Un plan real
+> se escribe a mano y se importa. La ejecución y la planificación con agentes
+> reales llegan en la fase 5.
+>
+> No implementado: ejecución multiagente gestionada, PTY interactivo,
+> integración de ramas, motor de verificación y Docker Compose. Consulta
 > [`docs/backlog.md`](docs/backlog.md).
 >
 > Este documento describe el producto **completo**, no solo lo ya construido.
@@ -30,8 +40,12 @@
 > [`docs/architecture.md`](docs/architecture.md),
 > [`docs/task-lifecycle.md`](docs/task-lifecycle.md),
 > [`docs/workspace-lifecycle.md`](docs/workspace-lifecycle.md),
-> [`docs/worktree-safety.md`](docs/worktree-safety.md) y
-> [`docs/checkpoint-format.md`](docs/checkpoint-format.md).
+> [`docs/worktree-safety.md`](docs/worktree-safety.md),
+> [`docs/checkpoint-format.md`](docs/checkpoint-format.md),
+> [`docs/planning-lifecycle.md`](docs/planning-lifecycle.md),
+> [`docs/plan-schema.md`](docs/plan-schema.md),
+> [`docs/path-ownership.md`](docs/path-ownership.md) y
+> [`docs/planning-context.md`](docs/planning-context.md).
 
 ## 1. Resumen
 
@@ -1393,11 +1407,17 @@ Funciones:
 - Coordinador configurable.
 - Plan estructurado.
 - Validación con Pydantic.
-- Pantalla de aprobación.
-- Edición manual.
-- Dependencias.
-- Asignaciones.
-- Restricciones de rutas.
+- Aprobación explícita de una revisión concreta.
+- Edición manual, mediante revisiones inmutables.
+- Dependencias y niveles paralelizables.
+- Asignaciones materializadas en un único evento.
+- Restricciones de rutas, con análisis conservador de solapamiento.
+
+Implementado así: la pantalla interactiva de aprobación prevista
+(`[A]/[E]/[R]/[C]`) se sustituyó por comandos separados —`plan show`,
+`plan revise`, `plan regenerate`, `plan approve --revision N --yes`— porque un
+menú no es guionizable, no deja historial y no permite nombrar qué revisión se
+aprueba. Ver [`docs/planning-lifecycle.md`](docs/planning-lifecycle.md).
 
 ### Fase 5 — Ejecución multiagente gestionada
 

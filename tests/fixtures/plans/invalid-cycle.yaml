@@ -1,0 +1,45 @@
+# Two assignments that wait for each other, so neither can ever start.
+schema_version: 1
+task_id: FM-20260806-TEMPLATE
+coordinator_agent: fake
+candidate_agents:
+  - fake
+
+strategy:
+  summary: Two halves that each need the other first
+  execution_mode: SEQUENTIAL
+
+assignments:
+  - key: api
+    agent: fake
+    role: backend implementation
+    goal: Expose the orders endpoint
+    deliverables:
+      - The endpoint
+    depends_on:
+      - web
+    path_claims:
+      - pattern: src/api/**
+        mode: OWNER
+    acceptance_criteria:
+      - AC-001
+
+  - key: web
+    agent: fake
+    role: frontend implementation
+    goal: Consume the orders endpoint
+    deliverables:
+      - The orders screen
+    depends_on:
+      - api
+    path_claims:
+      - pattern: src/web/**
+        mode: OWNER
+    acceptance_criteria:
+      - AC-002
+
+integration:
+  strategy: MERGE
+  order:
+    - api
+    - web

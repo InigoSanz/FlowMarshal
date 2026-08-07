@@ -30,6 +30,9 @@ STATE_FILENAME = "state.yaml"
 EVENTS_FILENAME = "events.jsonl"
 CHECKPOINTS_DIRNAME = "checkpoints"
 WORKSPACES_DIRNAME = "workspaces"
+PLANS_DIRNAME = "plans"
+REVISIONS_DIRNAME = "revisions"
+PLAN_SUMMARY_FILENAME = "plan.yaml"
 LOGS_DIRNAME = "logs"
 PROMPTS_DIRNAME = "prompts"
 CHECKPOINT_MANIFEST_FILENAME = "checkpoint.yaml"
@@ -39,6 +42,7 @@ CHECKPOINT_MANIFEST_FILENAME = "checkpoint.yaml"
 _TASK_ID_PATTERN = re.compile(r"^FM-\d{8}-[0-9A-Z]{4,32}$")
 _CHECKPOINT_ID_PATTERN = re.compile(r"^CP-[0-9A-Z]{4,32}$")
 _WORKSPACE_ID_PATTERN = re.compile(r"^WS-[0-9A-Z]{4,32}$")
+_PLAN_ID_PATTERN = re.compile(r"^PLAN-[0-9A-Z]{4,32}$")
 
 
 def is_task_id(value: str) -> bool:
@@ -54,6 +58,11 @@ def is_checkpoint_id(value: str) -> bool:
 def is_workspace_id(value: str) -> bool:
     """True when ``value`` is a well-formed workspace id."""
     return bool(_WORKSPACE_ID_PATTERN.match(value))
+
+
+def is_plan_id(value: str) -> bool:
+    """True when ``value`` is a well-formed plan id."""
+    return bool(_PLAN_ID_PATTERN.match(value))
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,6 +122,46 @@ class TaskPaths:
         """``checkpoint.yaml`` of one checkpoint."""
         return self.checkpoint_dir(checkpoint_id) / CHECKPOINT_MANIFEST_FILENAME
 
+    @property
+    def plans_dir(self) -> Path:
+        """Directory holding one subdirectory per plan."""
+        return self.root / PLANS_DIRNAME
+
+    def plan_dir(self, plan_id: str) -> Path:
+        """Directory of one plan.
+
+        Raises:
+            InvalidIdentifierError: The id is not well-formed, and would
+                therefore be an unsafe path component.
+        """
+        if not is_plan_id(plan_id):
+            raise InvalidIdentifierError(plan_id, "plan", "PLAN-XXXXXXXX")
+        return self.plans_dir / plan_id
+
+    def plan_summary_file(self, plan_id: str) -> Path:
+        """``plan.yaml``: a readable summary of the plan and its revisions."""
+        return self.plan_dir(plan_id) / PLAN_SUMMARY_FILENAME
+
+    def plan_revisions_dir(self, plan_id: str) -> Path:
+        """Directory holding the immutable revision artefacts."""
+        return self.plan_dir(plan_id) / REVISIONS_DIRNAME
+
+    def plan_revision_file(self, plan_id: str, revision: int) -> Path:
+        """Artefact of one revision, zero-padded so they sort correctly."""
+        return self.plan_revisions_dir(plan_id) / f"{_revision_segment(revision)}.yaml"
+
+    def plan_context_file(self, plan_id: str, revision: int) -> Path:
+        """Context snapshot recorded alongside a revision."""
+        return self.plan_revisions_dir(plan_id) / f"{_revision_segment(revision)}.context.yaml"
+
+    def plan_ids(self) -> tuple[str, ...]:
+        """Ids of every plan directory present, sorted."""
+        if not self.plans_dir.is_dir():
+            return ()
+        return tuple(
+            sorted(entry.name for entry in self.plans_dir.iterdir() if _is_plan_dir(entry))
+        )
+
     def workspace_file(self, workspace_id: str) -> Path:
         """Metadata document of one workspace.
 
@@ -139,6 +188,7 @@ class TaskPaths:
             self.root,
             self.checkpoints_dir,
             self.workspaces_dir,
+            self.plans_dir,
             self.logs_dir,
             self.prompts_dir,
         ):
@@ -181,3 +231,14 @@ class StorageLayout:
 
 def _is_task_dir(entry: Path) -> bool:
     return entry.is_dir() and is_task_id(entry.name)
+
+
+def _is_plan_dir(entry: Path) -> bool:
+    return entry.is_dir() and is_plan_id(entry.name)
+
+
+def _revision_segment(revision: int) -> str:
+    """Zero-padded revision number, so ``0002`` sorts before ``0010``."""
+    if revision < 1:
+        raise InvalidIdentifierError(str(revision), "plan revision", "a number from 1 upwards")
+    return f"{revision:04d}"

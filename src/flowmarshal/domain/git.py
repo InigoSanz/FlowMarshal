@@ -251,6 +251,18 @@ class GitClient(ABC):
             CheckpointError: git failed.
         """
 
+    @abstractmethod
+    async def list_tracked_files(self, cwd: Path) -> tuple[str, ...]:
+        """Repository-relative paths of every tracked file.
+
+        Read from ``git ls-files -z`` rather than by walking the disk: git
+        already knows, it excludes ignored files and ``.git`` for free, and it
+        will not follow a symlink out of the repository.
+
+        Raises:
+            GitCommandError: git failed.
+        """
+
     # -- refs -------------------------------------------------------------- #
 
     @abstractmethod

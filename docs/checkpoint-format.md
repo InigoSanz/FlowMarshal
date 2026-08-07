@@ -171,13 +171,20 @@ El evento va **el último**, y solo cuando el manifiesto y sus parches están a
 salvo en disco. Un `CHECKPOINT_CREATED` apuntando a un directorio inexistente
 corrompería cualquier relevo posterior.
 
+Las revisiones de plan invierten ese orden por necesidad —el evento referencia el
+digest del artefacto, así que el artefacto va primero— y por eso compensan
+borrándolo si el evento no se puede escribir
+([ADR-0010](adr/0010-immutable-plan-revisions.md)).
+
 ---
 
 ## 6. `verification`
 
-Vacío en la fase 2: todavía no hay nada que ejecute la suite. La forma se fija
-ahora para que el formato de checkpoint no cambie cuando la fase 7 empiece a
-rellenarlo:
+Vacío todavía: no hay nada que ejecute la suite. La fase 4 añadió que un plan
+**nombre** los checks que prueban cada asignación —y valida que existan en
+`.flowmarshal/verification.yaml`—, pero no ejecuta ninguno: eso llega en la fase
+7. La forma se fija ahora para que el formato de checkpoint no cambie cuando
+empiece a rellenarse:
 
 ```yaml
 verification:

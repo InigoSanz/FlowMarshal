@@ -30,9 +30,87 @@ from flowmarshal.domain.execution import (
     AgentExecutionStatus,
     ExecutableAgentAdapter,
 )
-from flowmarshal.errors import AgentExecutionError, CheckpointError
+from flowmarshal.domain.planning import (
+    PlanningAgentAdapter,
+    PlanningRequest,
+    PlanningResponse,
+)
+from flowmarshal.domain.plans import (
+    IntegrationPlan,
+    PlanDocument,
+    PlanExecutionMode,
+    PlannedAssignment,
+    PlanStrategy,
+    VerificationStrategy,
+)
+from flowmarshal.errors import AgentExecutionError, CheckpointError, PlanningError
 
-__all__ = ["FAKE_AGENT_VERSION", "FAKE_CAPABILITIES", "FakeAgentAdapter"]
+__all__ = [
+    "FAKE_AGENT_VERSION",
+    "FAKE_CAPABILITIES",
+    "FakeAgentAdapter",
+    "build_default_plan_document",
+]
+
+
+def build_default_plan_document(
+    request: PlanningRequest, *, agent_id: str | None = None
+) -> PlanDocument:
+    """The simplest valid plan: one assignment doing the whole task.
+
+    Deliberately unambitious. Its job is to let the CLI flow be demonstrated
+    end to end, not to make planning decisions; a fake that tried to be clever
+    would be a second workflow engine nobody asked for.
+
+    The work goes to the planner itself when it is one of the candidates. It is
+    the only agent that can actually be run, so proposing anyone else would be
+    a plan that cannot be demonstrated.
+    """
+    agent = (
+        agent_id
+        if agent_id is not None and agent_id in request.candidate_agents
+        else request.candidate_agents[0]
+    )
+    key = "implementation"
+    criteria = [
+        item.split(" ", 1)[0]
+        for item in request.context.acceptance_criteria
+        if item.startswith("AC-")
+    ]
+
+    return PlanDocument(
+        task_id=request.task_id,
+        candidate_agents=list(request.candidate_agents),
+        strategy=PlanStrategy(
+            summary=f"Single assignment covering: {request.context.title}",
+            execution_mode=PlanExecutionMode.SINGLE,
+            rationale=(
+                "The fake planner does not split work. Revise or import a plan to describe a "
+                "real division of labour."
+            ),
+        ),
+        assignments=[
+            PlannedAssignment(
+                key=key,
+                agent=agent,
+                role="implementation",
+                goal=request.context.title or "Complete the task",
+                deliverables=["The change described by the task contract"],
+                acceptance_criteria=criteria,
+            )
+        ],
+        integration=IntegrationPlan(order=[key]),
+        verification=VerificationStrategy(
+            required_checks=list(request.context.verification_check_names[:1]),
+            assignment_checks=(
+                {key: list(request.context.verification_check_names[:1])}
+                if request.context.verification_check_names
+                else {}
+            ),
+        ),
+        assumptions=["The whole change fits in one line of work"],
+    )
+
 
 FAKE_AGENT_VERSION = "fake-agent 1.0"
 
@@ -47,8 +125,14 @@ FAKE_CAPABILITIES = AgentCapabilities(
 )
 
 
-class FakeAgentAdapter(ExecutableAgentAdapter):
-    """An always-answering agent whose behaviour is fully specified at construction."""
+class FakeAgentAdapter(ExecutableAgentAdapter, PlanningAgentAdapter):
+    """An always-answering agent whose behaviour is fully specified at construction.
+
+    Implements both the executable and the planning contract, which makes it the
+    only agent that can be driven end to end in phase 4. It stays a **test
+    double for orchestration**: its default proposal is the simplest valid plan
+    that exercises the pipeline, not an attempt at being a good planner.
+    """
 
     __slots__ = (
         "_agent_id",
@@ -61,6 +145,8 @@ class FakeAgentAdapter(ExecutableAgentAdapter):
         "_detail",
         "_display_name",
         "_executions",
+        "_planning_failure",
+        "_planning_response",
         "_settings",
         "_start_failure",
         "_status",
@@ -81,6 +167,8 @@ class FakeAgentAdapter(ExecutableAgentAdapter):
         start_failure: str | None = None,
         checkpoint_failure: str | None = None,
         contribution: AgentCheckpointContribution | None = None,
+        planning_response: PlanningResponse | None = None,
+        planning_failure: str | None = None,
     ) -> None:
         """
         Args:
@@ -100,6 +188,9 @@ class FakeAgentAdapter(ExecutableAgentAdapter):
             checkpoint_failure: When set,
                 :meth:`create_checkpoint_contribution` raises with this message.
             contribution: Fixed contribution to report instead of the generated one.
+            planning_response: Fixed proposal to return from :meth:`propose_plan`,
+                including a deliberately invalid one for testing validation.
+            planning_failure: When set, :meth:`propose_plan` raises with this message.
         """
         self._settings = settings or AgentSettings(executable="internal", version_args=[])
         self._agent_id = agent_id
@@ -112,6 +203,8 @@ class FakeAgentAdapter(ExecutableAgentAdapter):
         self._start_failure = start_failure
         self._checkpoint_failure = checkpoint_failure
         self._contribution = contribution
+        self._planning_response = planning_response
+        self._planning_failure = planning_failure
         self._executions: dict[str, AgentExecution] = {}
         self._briefings: dict[str, str] = {}
         self._cancelled: list[str] = []
@@ -208,6 +301,33 @@ class FakeAgentAdapter(ExecutableAgentAdapter):
                     if known
                     else "This execution was reconstructed from persisted state."
                 )
+            ),
+        )
+
+    # -- planning (phase 4 surface) ------------------------------------- #
+
+    async def propose_plan(self, request: PlanningRequest) -> PlanningResponse:
+        """Return a deterministic proposal for the task.
+
+        Either the response this instance was configured with, or a default
+        built from the request. It reads no files, launches nothing and
+        generates no identifiers: FlowMarshal assigns those, so that a plan id
+        can never come from outside.
+        """
+        if self._planning_failure is not None:
+            raise PlanningError(
+                f"Agent {self._agent_id!r} could not produce a plan: {self._planning_failure}"
+            )
+
+        await self._pause()
+
+        if self._planning_response is not None:
+            return self._planning_response
+        return PlanningResponse(
+            document=build_default_plan_document(request, agent_id=self._agent_id),
+            rationale=(
+                "Generated by the built-in fake planner: one assignment covering the whole "
+                "task. Real planners arrive in phase 5."
             ),
         )
 

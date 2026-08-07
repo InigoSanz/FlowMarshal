@@ -1,0 +1,36 @@
+# Depends on an assignment nobody defines, and names a check the project does
+# not have. Both are errors, and neither is overridable.
+schema_version: 1
+task_id: FM-20260806-TEMPLATE
+coordinator_agent: fake
+candidate_agents:
+  - fake
+
+strategy:
+  summary: Build the client on top of an API that is not in this plan
+  execution_mode: SEQUENTIAL
+
+assignments:
+  - key: web
+    agent: fake
+    role: frontend implementation
+    goal: Consume the orders endpoint
+    deliverables:
+      - The orders screen
+    depends_on:
+      - api
+    path_claims:
+      - pattern: src/web/**
+        mode: OWNER
+    acceptance_criteria:
+      - AC-001
+      - AC-002
+
+integration:
+  strategy: MERGE
+  order:
+    - web
+
+verification:
+  required_checks:
+    - checks-that-do-not-exist

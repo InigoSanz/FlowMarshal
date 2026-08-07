@@ -1,0 +1,51 @@
+# Patterns with a wildcard in the middle. They may or may not collide, and the
+# analyser says so rather than guessing: a warning, not an error.
+schema_version: 1
+task_id: FM-20260806-TEMPLATE
+coordinator_agent: fake
+candidate_agents:
+  - fake
+
+strategy:
+  summary: Split by language rather than by directory
+  execution_mode: PARALLEL
+
+assignments:
+  - key: python-side
+    agent: fake
+    role: backend implementation
+    goal: Update every Python module
+    deliverables:
+      - The updated modules
+    path_claims:
+      - pattern: src/*/handlers/*.py
+        mode: OWNER
+    acceptance_criteria:
+      - AC-001
+
+  - key: config-side
+    agent: fake
+    role: backend implementation
+    goal: Update the handler configuration
+    deliverables:
+      - The updated configuration
+    path_claims:
+      - pattern: src/api/**/*.py
+        mode: OWNER
+    acceptance_criteria:
+      - AC-002
+
+integration:
+  strategy: MERGE
+  order:
+    - python-side
+    - config-side
+
+verification:
+  required_checks:
+    - tests
+  assignment_checks:
+    python-side:
+      - tests
+    config-side:
+      - tests

@@ -1,7 +1,9 @@
 # Ciclo de vida de un workspace
 
 Cómo FlowMarshal crea, usa, transfiere y retira los Git worktrees aislados en los
-que trabajan los agentes. Refleja lo implementado en la **fase 3**.
+que trabajan los agentes. Refleja lo implementado en la **fase 3**, con las
+asignaciones planificadas que añadió la fase 4
+([`planning-lifecycle.md`](planning-lifecycle.md)).
 
 Decisiones de fondo:
 [ADR-0008](adr/0008-git-worktrees-as-isolation-boundary.md) y
@@ -21,6 +23,13 @@ Garantías de seguridad al borrar: [`worktree-safety.md`](worktree-safety.md).
 
 Un relevo crea una asignación nueva **dentro del mismo workspace**. Dos líneas de
 trabajo independientes obtienen workspaces distintos.
+
+Desde la fase 4, las asignaciones también pueden venir de un plan aprobado. No
+cambia nada de esto: nacen `PENDING` igual que las de `task assign`, y cada una
+recibe su propio workspace. Lo que sí añaden es una condición extra para
+arrancar — sus dependencias — que se comprueba en `task start`, no aquí:
+**preparar el worktree de una asignación bloqueada está permitido**. Adelantar la
+preparación es útil; adelantar la ejecución no.
 
 ---
 
@@ -248,6 +257,7 @@ el usuario creó en otro sitio no es asunto de FlowMarshal.
 │   ├── state.yaml
 │   ├── events.jsonl
 │   ├── checkpoints\
+│   ├── plans\<plan-id>\          (fase 4)
 │   └── workspaces\<workspace-id>.yaml
 └── w\<repo-fingerprint>\<task-short>\<workspace-short>\
 ```

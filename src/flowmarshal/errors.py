@@ -10,9 +10,12 @@ from __future__ import annotations
 from pathlib import Path
 
 __all__ = [
+    "AgentCannotPlanError",
     "AgentExecutionError",
     "AgentNotExecutableError",
+    "AssignmentNotCompletableError",
     "AssignmentNotFoundError",
+    "AssignmentNotReadyError",
     "AssignmentNotTransferableError",
     "BranchProtectedError",
     "CheckpointError",
@@ -29,9 +32,18 @@ __all__ = [
     "InvalidIdentifierError",
     "InvalidTransitionError",
     "NotAGitRepositoryError",
+    "PlanArtifactError",
+    "PlanCompensationError",
+    "PlanDigestMismatchError",
+    "PlanFrozenError",
+    "PlanNotApprovableError",
+    "PlanNotFoundError",
+    "PlanRevisionNotFoundError",
+    "PlanningError",
     "ProjectNotInitializedError",
     "ProjectionError",
     "ReconciliationError",
+    "StalePlanRevisionError",
     "TaskAlreadyExistsError",
     "TaskNotFoundError",
     "UnknownAgentError",
@@ -470,3 +482,142 @@ class BranchProtectedError(WorkspaceError):
 
 class ReconciliationError(WorkspaceError):
     """Raised when a divergence cannot be repaired without a human decision."""
+
+
+# --------------------------------------------------------------------------- #
+# Planning
+# --------------------------------------------------------------------------- #
+
+
+class PlanningError(FlowMarshalError):
+    """Base class for planning failures."""
+
+
+class AgentCannotPlanError(PlanningError):
+    """Raised when an agent is asked to coordinate but cannot plan.
+
+    Planning, execution and diagnostics are three separate capabilities. An
+    agent may have one and not the others (ADR-0012).
+    """
+
+    def __init__(self, agent_id: str) -> None:
+        self.agent_id = agent_id
+        super().__init__(
+            f"Agent {agent_id!r} does not provide managed planning yet. "
+            f"Use the fake planner ('--coordinator fake'), import a plan with "
+            f"'flowmarshal plan import', or wait for phase 5."
+        )
+
+
+class PlanNotFoundError(PlanningError):
+    """Raised when a plan id does not belong to the given task."""
+
+    def __init__(self, plan_id: str, task_id: str, known: tuple[str, ...]) -> None:
+        self.plan_id = plan_id
+        known_text = ", ".join(known) if known else "(none yet)"
+        super().__init__(
+            f"Plan {plan_id!r} does not belong to task {task_id}. "
+            f"Plans on this task: {known_text}. "
+            f"Run 'flowmarshal plan list {task_id}' to see them."
+        )
+
+
+class PlanRevisionNotFoundError(PlanningError):
+    """Raised when a revision number does not exist."""
+
+    def __init__(self, plan_id: str, revision: int, latest: int) -> None:
+        self.plan_id = plan_id
+        self.revision = revision
+        super().__init__(f"Plan {plan_id} has no revision {revision}; the latest is {latest}.")
+
+
+class PlanFrozenError(PlanningError):
+    """Raised when a plan that was approved or rejected is edited."""
+
+    def __init__(self, plan_id: str, status: str) -> None:
+        self.plan_id = plan_id
+        self.status = status
+        super().__init__(
+            f"Plan {plan_id} is {status} and cannot be revised. An approved plan is a record "
+            f"of what was agreed; generate a new plan instead."
+        )
+
+
+class StalePlanRevisionError(PlanningError):
+    """Raised when the revision being approved is no longer the latest.
+
+    The point of naming a revision on approval is that you approve the one you
+    read. If a newer revision arrived in between, saying yes to the old number
+    would approve something you never saw.
+    """
+
+    def __init__(self, plan_id: str, requested: int, latest: int) -> None:
+        self.plan_id = plan_id
+        super().__init__(
+            f"Revision {requested} of plan {plan_id} has been superseded by revision {latest}. "
+            f"Review it with 'flowmarshal plan show <task> --plan {plan_id}' and approve that "
+            f"one if you still agree."
+        )
+
+
+class PlanDigestMismatchError(PlanningError):
+    """Raised when a revision artefact no longer matches its recorded digest."""
+
+    def __init__(self, plan_id: str, revision: int, expected: str, found: str) -> None:
+        self.plan_id = plan_id
+        super().__init__(
+            f"Revision {revision} of plan {plan_id} does not match the digest recorded when it "
+            f"was created.\n  recorded {expected}\n  found    {found}\n"
+            f"The artefact has been edited on disk. Revisions are immutable; create a new one "
+            f"with 'flowmarshal plan revise' instead."
+        )
+
+
+class PlanNotApprovableError(PlanningError):
+    """Raised when validation blocks an approval."""
+
+    def __init__(self, plan_id: str, revision: int, reason: str) -> None:
+        self.plan_id = plan_id
+        super().__init__(f"Revision {revision} of plan {plan_id} cannot be approved: {reason}")
+
+
+class PlanArtifactError(PlanningError):
+    """Raised when a revision artefact cannot be read, written or parsed."""
+
+
+class PlanCompensationError(PlanningError):
+    """Raised when a revision artefact was written but could not be recorded.
+
+    Reported honestly rather than hidden: the file exists, the history does not
+    know about it, and the automatic cleanup also failed.
+    """
+
+    def __init__(self, path: Path, cause: str, detail: str) -> None:
+        self.path = path
+        super().__init__(
+            f"A plan revision was written but could not be recorded, and removing it also "
+            f"failed.\n  cause     {cause}\n  cleanup   {detail}\n  artefact  {path}\n"
+            f"Delete the file by hand; FlowMarshal has no record of it."
+        )
+
+
+class AssignmentNotCompletableError(FlowMarshalError):
+    """Raised when an assignment may not be marked complete by hand.
+
+    Completing work by hand is a phase 4 development tool, limited to the
+    built-in fake agent. FlowMarshal decides a real agent is finished from
+    verification, never from an assertion.
+    """
+
+
+class AssignmentNotReadyError(PlanningError):
+    """Raised when a planned assignment is started before its dependencies finish."""
+
+    def __init__(self, assignment_id: str, pending: tuple[tuple[str, str], ...]) -> None:
+        self.assignment_id = assignment_id
+        self.pending = pending
+        listed = "\n".join(f"    {item} is {status}" for item, status in pending)
+        super().__init__(
+            f"Assignment {assignment_id} is waiting for its dependencies:\n{listed}\n"
+            f"Finish them first. A dependency counts as done when it reaches COMPLETED."
+        )
