@@ -8,6 +8,7 @@ from flowmarshal.application.briefing import build_briefing
 from flowmarshal.application.create_checkpoint import CreateCheckpointService
 from flowmarshal.application.dependencies import TaskServices
 from flowmarshal.domain.assignments import Assignment, AssignmentStatus
+from flowmarshal.domain.checkpoints import AgentCheckpointContribution
 from flowmarshal.domain.events import HandoffCompletedPayload
 from flowmarshal.domain.execution import HandoffResult
 from flowmarshal.domain.tasks import TaskState
@@ -75,8 +76,9 @@ class HandoffService:
 
         source = _require_transferable(state, task_id, source_assignment_id)
 
-        # Validate the target before spending a checkpoint on it.
-        services.executable_agent(target_agent_id)
+        # Validate the target before spending a checkpoint on it. Either kind of
+        # agent qualifies from phase 5: the in-process fake, or a real CLI.
+        services.assignable_agent(target_agent_id)
 
         # The incoming session continues in the same worktree, on the same
         # branch, with the same uncommitted work. No new workspace is created.
@@ -87,7 +89,9 @@ class HandoffService:
                 f"removed, so there is nothing to hand over. Prepare a new workspace instead."
             )
 
-        captured = await self._checkpoints.capture(spec, source, workspace=workspace)
+        captured = await self._checkpoints.capture(
+            spec, source, workspace=workspace, contribution=_contribution_for(state, source)
+        )
         manifest = captured.checkpoint.manifest
 
         target_assignment_id = services.ids.new_assignment_id()
@@ -144,6 +148,32 @@ class HandoffService:
             checkpoint=captured.checkpoint,
             reason=reason,
         )
+
+
+def _contribution_for(state: TaskState, source: Assignment) -> AgentCheckpointContribution | None:
+    """The outgoing agent's own account of its work, if it left one.
+
+    A real CLI has already exited by the time a handoff happens, so it cannot be
+    asked anything: what it said is in its last execution. ``None`` falls back to
+    asking an in-process adapter, which is the phase 2 path the fake still uses.
+    """
+    latest = state.latest_execution(source.assignment_id)
+    if latest is None:
+        return None
+
+    detail = latest.blocked_detail or ""
+    return AgentCheckpointContribution(
+        agent_id=source.agent_id,
+        execution_id=latest.execution_id,
+        summary=latest.summary or f"Execution ended as {latest.status.value}",
+        completed=[],
+        pending=[detail] if detail else [],
+        failed_attempts=[],
+        notes=(
+            f"Recorded from execution {latest.execution_id} ({latest.status.value}). "
+            f"The agent's own words; verify them against the workspace."
+        ),
+    )
 
 
 def _require_transferable(state: TaskState, task_id: str, assignment_id: str) -> Assignment:

@@ -18,6 +18,7 @@ __all__ = [
     "ProcessRequest",
     "ProcessResult",
     "ProcessRunner",
+    "ProcessStreamSink",
 ]
 
 
@@ -52,6 +53,14 @@ class ProcessRequest(BaseModel):
     inherit_env: bool = True
     timeout_seconds: float | None = Field(default=30.0, gt=0)
     capture_output: bool = True
+
+    stdin_payload: str | None = None
+    """Text written to the child's standard input, then closed.
+
+    How a long prompt reaches an agent CLI without going near the command-line
+    length limit. ``None`` keeps stdin attached to the null device, which is what
+    every phase 1-4 caller wants.
+    """
 
     binary_output: bool = False
     """Keep stdout/stderr as raw bytes instead of decoding them.
@@ -127,6 +136,26 @@ class ProcessInvocation:
     """Only the *names* of the extra variables. Values are never retained."""
 
 
+class ProcessStreamSink:
+    """Receives a process's output while it is still running.
+
+    Callbacks are synchronous and must stay cheap: they are called from the
+    reader loop, so a slow one stalls the process being read. Writers buffer
+    rather than flushing per line.
+    """
+
+    __slots__ = ()
+
+    def on_started(self, process_id: int | None) -> None:
+        """Called once, as soon as the OS reports a live process."""
+
+    def on_stdout_line(self, line: str) -> None:
+        """Called for each line of standard output, without its newline."""
+
+    def on_stderr_line(self, line: str) -> None:
+        """Called for each line of standard error, without its newline."""
+
+
 class ProcessRunner:
     """Protocol for every external command execution in FlowMarshal.
 
@@ -147,3 +176,22 @@ class ProcessRunner:
         exception that propagates, after the process tree is terminated.
         """
         raise NotImplementedError
+
+    async def stream(self, request: ProcessRequest, sink: ProcessStreamSink) -> ProcessResult:
+        """Execute ``request``, reporting output to ``sink`` as it arrives.
+
+        Agent runs last minutes and produce output throughout; waiting for the
+        process to end before showing anything would make a managed run feel
+        like a hang.
+
+        The default implementation runs the command to completion and then
+        replays its output, which keeps every existing runner usable. Runners
+        that can genuinely stream override it.
+        """
+        result = await self.run(request)
+        sink.on_started(None)
+        for line in result.stdout.splitlines():
+            sink.on_stdout_line(line)
+        for line in result.stderr.splitlines():
+            sink.on_stderr_line(line)
+        return result

@@ -16,6 +16,9 @@ from flowmarshal.application.rebuild_state import RebuildOutcome
 from flowmarshal.application.start_assignment import StartedAssignment
 from flowmarshal.domain.assignments import AssignmentStatus
 from flowmarshal.domain.events import (
+    AgentExecutionBlockedEvent,
+    AgentExecutionFinishedEvent,
+    AgentExecutionStartedEvent,
     AssignmentCompletedEvent,
     AssignmentCreatedEvent,
     AssignmentStartedEvent,
@@ -368,6 +371,28 @@ def _summarise_event(event: TaskEvent) -> str:
     if isinstance(event, PlanRejectedEvent):
         rejected = event.payload
         return f'{rejected.plan_id} rejected at revision {rejected.revision} - "{rejected.reason}"'
+
+    if isinstance(event, AgentExecutionStartedEvent):
+        launched = event.payload
+        resumed = f", resuming {launched.resumed_session_id}" if launched.resumed_session_id else ""
+        where = f" in {launched.workspace_id}" if launched.workspace_id else ""
+        return (
+            f"{launched.execution_id} on {launched.agent_id} for "
+            f"{launched.assignment_id}{where} ({launched.invocation_profile}){resumed}"
+        )
+
+    if isinstance(event, AgentExecutionFinishedEvent):
+        ended = event.payload
+        exit_code = f", exit {ended.exit_code}" if ended.exit_code is not None else ""
+        scope = f", {ended.scope_violations} scope violation(s)" if ended.scope_violations else ""
+        return (
+            f"{ended.execution_id} {ended.status} ({ended.outcome}) after "
+            f"{ended.duration_seconds:.1f}s{exit_code}{scope}"
+        )
+
+    if isinstance(event, AgentExecutionBlockedEvent):
+        blocked = event.payload
+        return f"{blocked.execution_id} blocked: {blocked.outcome} - {blocked.detail}"
 
     if isinstance(event, WorkspacePreparedEvent):
         prepared = event.payload

@@ -11,10 +11,12 @@ from flowmarshal.cli.commands.agent import agent_app
 from flowmarshal.cli.commands.checkpoint import checkpoint_app
 from flowmarshal.cli.commands.config import config_app
 from flowmarshal.cli.commands.doctor import doctor
+from flowmarshal.cli.commands.execution import execution_app
 from flowmarshal.cli.commands.handoff import handoff
 from flowmarshal.cli.commands.init import init
 from flowmarshal.cli.commands.logs import logs
 from flowmarshal.cli.commands.plan import plan_app
+from flowmarshal.cli.commands.run import run
 from flowmarshal.cli.commands.status import status
 from flowmarshal.cli.commands.task import task_app
 from flowmarshal.cli.commands.workspace import workspace_app
@@ -41,12 +43,14 @@ app.command("init")(init)
 app.command("status")(status)
 app.command("logs")(logs)
 app.command("handoff")(handoff)
+app.command("run")(run)
 app.add_typer(agent_app, name="agent")
 app.add_typer(config_app, name="config")
 app.add_typer(task_app, name="task")
 app.add_typer(plan_app, name="plan")
 app.add_typer(checkpoint_app, name="checkpoint")
 app.add_typer(workspace_app, name="workspace")
+app.add_typer(execution_app, name="execution")
 
 
 def _version_callback(value: bool) -> None:

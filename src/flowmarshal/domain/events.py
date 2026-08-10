@@ -35,6 +35,12 @@ __all__ = [
     "LOCAL_USER",
     "TASK_EVENT_ADAPTER",
     "ActorType",
+    "AgentExecutionBlockedEvent",
+    "AgentExecutionBlockedPayload",
+    "AgentExecutionFinishedEvent",
+    "AgentExecutionFinishedPayload",
+    "AgentExecutionStartedEvent",
+    "AgentExecutionStartedPayload",
     "AssignmentCompletedEvent",
     "AssignmentCompletedPayload",
     "AssignmentCreatedEvent",
@@ -93,6 +99,9 @@ class EventType(StrEnum):
     PLAN_REVISED = "PLAN_REVISED"
     PLAN_APPROVED = "PLAN_APPROVED"
     PLAN_REJECTED = "PLAN_REJECTED"
+    AGENT_EXECUTION_STARTED = "AGENT_EXECUTION_STARTED"
+    AGENT_EXECUTION_FINISHED = "AGENT_EXECUTION_FINISHED"
+    AGENT_EXECUTION_BLOCKED = "AGENT_EXECUTION_BLOCKED"
 
 
 class ActorType(StrEnum):
@@ -274,6 +283,58 @@ class PlanApprovedPayload(BaseModel):
     accepted_warnings: int = Field(default=0, ge=0)
 
 
+class AgentExecutionStartedPayload(BaseModel):
+    """A process was launched. The detail of what it did lives under ``runs/``."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    execution_id: str = Field(min_length=1)
+    assignment_id: str = Field(min_length=1)
+    agent_id: str = Field(min_length=1)
+    workspace_id: str | None = None
+    trigger: str = "RUN"
+    invocation_profile: str = ""
+    safety_level: str = ""
+    model: str | None = None
+    process_id: int | None = None
+    resumed_session_id: str | None = None
+    """Set when this turn continued a provider session rather than starting one."""
+
+
+class AgentExecutionFinishedPayload(BaseModel):
+    """A process ended. Not a statement about the assignment being done."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    execution_id: str = Field(min_length=1)
+    assignment_id: str = Field(min_length=1)
+    agent_id: str = Field(min_length=1)
+    status: str = Field(min_length=1)
+    outcome: str = Field(min_length=1)
+    exit_code: int | None = None
+    duration_seconds: float = Field(default=0.0, ge=0)
+    session_id: str | None = None
+    summary: str = Field(default="", max_length=2000)
+    scope_violations: int = Field(default=0, ge=0)
+    unexpected_commits: int = Field(default=0, ge=0)
+
+
+class AgentExecutionBlockedPayload(BaseModel):
+    """A process stopped on something only a human can clear."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    execution_id: str = Field(min_length=1)
+    assignment_id: str = Field(min_length=1)
+    agent_id: str = Field(min_length=1)
+    outcome: str = Field(min_length=1)
+    """QUOTA, AUTH_REQUIRED, PERMISSION_REQUIRED, NEEDS_INPUT, TIMEOUT..."""
+
+    detail: str = Field(default="", max_length=2000)
+    suggested_command: str = Field(default="", max_length=500)
+    """What the user can do next, e.g. a handoff to another agent."""
+
+
 class PlanRejectedPayload(BaseModel):
     """A plan was turned down. Its artefacts are kept."""
 
@@ -451,6 +512,39 @@ class PlanRejectedEvent(TaskEventBase):
     payload: PlanRejectedPayload
 
 
+class AgentExecutionStartedEvent(TaskEventBase):
+    """A provider process was launched against an assignment."""
+
+    event_type: Literal[EventType.AGENT_EXECUTION_STARTED] = EventType.AGENT_EXECUTION_STARTED
+    payload: AgentExecutionStartedPayload
+
+    @property
+    def agent_id(self) -> str | None:
+        return self.payload.agent_id
+
+
+class AgentExecutionFinishedEvent(TaskEventBase):
+    """A provider process ended, for whatever reason."""
+
+    event_type: Literal[EventType.AGENT_EXECUTION_FINISHED] = EventType.AGENT_EXECUTION_FINISHED
+    payload: AgentExecutionFinishedPayload
+
+    @property
+    def agent_id(self) -> str | None:
+        return self.payload.agent_id
+
+
+class AgentExecutionBlockedEvent(TaskEventBase):
+    """A provider stopped for a reason the user has to resolve."""
+
+    event_type: Literal[EventType.AGENT_EXECUTION_BLOCKED] = EventType.AGENT_EXECUTION_BLOCKED
+    payload: AgentExecutionBlockedPayload
+
+    @property
+    def agent_id(self) -> str | None:
+        return self.payload.agent_id
+
+
 class WorkspacePreparedEvent(TaskEventBase):
     """A worktree was created and verified."""
 
@@ -501,7 +595,10 @@ TaskEvent = Annotated[
     | PlanProposedEvent
     | PlanRevisedEvent
     | PlanApprovedEvent
-    | PlanRejectedEvent,
+    | PlanRejectedEvent
+    | AgentExecutionStartedEvent
+    | AgentExecutionFinishedEvent
+    | AgentExecutionBlockedEvent,
     Field(discriminator="event_type"),
 ]
 
@@ -646,6 +743,57 @@ class TaskEventFactory:
 
         def build(sequence: int) -> TaskEvent:
             return PlanRejectedEvent(
+                sequence=sequence,
+                event_id=self._ids.new_event_id(),
+                task_id=task_id,
+                occurred_at=self._clock.now(),
+                actor=self._actor,
+                payload=payload,
+            )
+
+        return build
+
+    def agent_execution_started(
+        self, task_id: str, payload: AgentExecutionStartedPayload
+    ) -> EventBuilder:
+        """Builder for :class:`AgentExecutionStartedEvent`."""
+
+        def build(sequence: int) -> TaskEvent:
+            return AgentExecutionStartedEvent(
+                sequence=sequence,
+                event_id=self._ids.new_event_id(),
+                task_id=task_id,
+                occurred_at=self._clock.now(),
+                actor=self._actor,
+                payload=payload,
+            )
+
+        return build
+
+    def agent_execution_finished(
+        self, task_id: str, payload: AgentExecutionFinishedPayload
+    ) -> EventBuilder:
+        """Builder for :class:`AgentExecutionFinishedEvent`."""
+
+        def build(sequence: int) -> TaskEvent:
+            return AgentExecutionFinishedEvent(
+                sequence=sequence,
+                event_id=self._ids.new_event_id(),
+                task_id=task_id,
+                occurred_at=self._clock.now(),
+                actor=self._actor,
+                payload=payload,
+            )
+
+        return build
+
+    def agent_execution_blocked(
+        self, task_id: str, payload: AgentExecutionBlockedPayload
+    ) -> EventBuilder:
+        """Builder for :class:`AgentExecutionBlockedEvent`."""
+
+        def build(sequence: int) -> TaskEvent:
+            return AgentExecutionBlockedEvent(
                 sequence=sequence,
                 event_id=self._ids.new_event_id(),
                 task_id=task_id,

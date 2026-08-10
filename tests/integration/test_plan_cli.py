@@ -23,9 +23,17 @@ ASSIGNMENT_ID_PATTERN = re.compile(r"ASG-[0-9A-Z]{8}")
 
 
 @pytest.fixture
-def workspace(git_repository: Path, verification_suite_file, monkeypatch) -> Path:
-    """A repository with a verification suite, as the process cwd."""
+def workspace(
+    git_repository: Path, verification_suite_file, unreachable_real_agents, monkeypatch
+) -> Path:
+    """A repository with a verification suite, as the process cwd.
+
+    The real agents are pointed at executables that cannot exist: this file
+    exercises the CLI through its real composition root, and the developer
+    running it may well have ``claude`` installed and authenticated.
+    """
     verification_suite_file(git_repository, "tests")
+    unreachable_real_agents(git_repository)
     monkeypatch.chdir(git_repository)
     return git_repository
 
@@ -76,6 +84,11 @@ def test_plan_generate_creates_a_proposal_and_says_so(workspace, storage) -> Non
 
 
 def test_plan_generate_with_an_agent_that_cannot_plan(workspace) -> None:
+    """A coordinator whose CLI is not installed cannot plan, and says so.
+
+    Phase 5 gave the real adapters the planning contract; whether a given
+    machine can use it is decided by the probe, not by the contract.
+    """
     task_id = create_task()
 
     result = cli.invoke(app, ["plan", "generate", task_id, "--coordinator", "claude"])

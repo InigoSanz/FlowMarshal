@@ -86,13 +86,30 @@ def test_task_assign_creates_a_pending_assignment(workspace, storage) -> None:
     assert state["workspaces"] == []
 
 
-def test_task_assign_with_a_non_executable_agent(workspace) -> None:
+def test_a_real_agent_can_be_assigned_work(workspace, storage) -> None:
+    """Phase 5 drives real CLIs, so declaring work for one is legitimate.
+
+    Whether *this machine's* installed build can be driven headlessly is a
+    separate question, answered by a probe when the assignment runs - and it
+    must not stop a plan being written on a machine that has not installed the
+    agent yet.
+    """
     task_id = create_task()
 
     result = cli.invoke(app, ["task", "assign", task_id, "--agent", "claude"])
 
+    assert result.exit_code == 0, result.output
+    state = yaml.safe_load(storage.task(task_id).state_file.read_text(encoding="utf-8"))
+    assert state["assignments"][0]["agent_id"] == "claude"
+    assert state["assignments"][0]["status"] == "PENDING"
+
+
+def test_assigning_an_unknown_agent_is_still_refused(workspace) -> None:
+    task_id = create_task()
+
+    result = cli.invoke(app, ["task", "assign", task_id, "--agent", "gemini"])
+
     assert result.exit_code == 2
-    assert "cannot be executed yet" in result.output
 
 
 # --------------------------------------------------------------------------- #

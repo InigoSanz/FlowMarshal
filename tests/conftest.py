@@ -19,9 +19,12 @@ import yaml
 
 from flowmarshal.agents.base import ExecutableResolver
 from flowmarshal.agents.fake import FakeAgentAdapter
+from flowmarshal.agents.managed_base import ManagedCliAgentAdapter
 from flowmarshal.agents.registry import AgentRegistry, build_registry
+from flowmarshal.application.capabilities import AgentCapabilityService
 from flowmarshal.application.dependencies import TaskServices
-from flowmarshal.config.models import AgentSettings, FlowMarshalConfig
+from flowmarshal.application.supervisor import AgentExecutionSupervisor
+from flowmarshal.config.models import AgentSettings, ExecutionSettings, FlowMarshalConfig
 from flowmarshal.domain.agents import AgentAdapter
 from flowmarshal.domain.clock import FixedClock
 from flowmarshal.domain.events import TaskEventFactory
@@ -44,7 +47,9 @@ from flowmarshal.processes.fake import FakeProcessRunner
 from flowmarshal.projection.task_projector import TaskProjector
 from flowmarshal.storage.checkpoint_repository import FileSystemCheckpointRepository
 from flowmarshal.storage.event_store import JsonlEventStore
+from flowmarshal.storage.execution_repository import FileSystemExecutionRepository
 from flowmarshal.storage.layout import StorageLayout
+from flowmarshal.storage.lease import FileTaskLeaseManager
 from flowmarshal.storage.plan_repository import FileSystemPlanRepository
 from flowmarshal.storage.task_repository import FileSystemTaskRepository
 from flowmarshal.storage.workspace_paths import WORKTREE_DIRNAME, WorkspacePathPolicy
@@ -375,6 +380,164 @@ def verification_suite_file():
         }
         target.write_text(yaml.safe_dump(suite, sort_keys=True), encoding="utf-8")
         return target
+
+    return build
+
+
+# --------------------------------------------------------------------------- #
+# Phase 5: managed execution
+# --------------------------------------------------------------------------- #
+
+AGENT_FIXTURES_DIR = FIXTURES_DIR / "agents"
+
+
+#: Executable names that cannot resolve on any machine. Used to guarantee that a
+#: CLI test can never reach a real agent, even on a developer's laptop where
+#: ``claude`` and ``codex`` are installed and authenticated.
+ABSENT_EXECUTABLES = {
+    "claude": "flowmarshal-absent-claude",
+    "codex": "flowmarshal-absent-codex",
+    "cursor": "flowmarshal-absent-cursor",
+    "antigravity": "flowmarshal-absent-antigravity",
+}
+
+
+@pytest.fixture
+def unreachable_real_agents():
+    """Point every real agent at an executable that cannot exist.
+
+    The suite's hard rule is that no test ever launches ``claude``, ``codex``,
+    ``agent`` or ``agy``. Unit tests get there by injecting a resolver; a CLI
+    test runs the real composition root, which reads the real PATH - so the
+    guarantee has to come from configuration instead.
+    """
+
+    def apply(project_root: Path) -> Path:
+        directory = project_root / ".flowmarshal"
+        directory.mkdir(parents=True, exist_ok=True)
+        target = directory / "project.yaml"
+        target.write_text(
+            yaml.safe_dump(
+                {
+                    "version": 1,
+                    "agents": {
+                        agent_id: {"executable": executable}
+                        for agent_id, executable in ABSENT_EXECUTABLES.items()
+                    },
+                },
+                sort_keys=True,
+            ),
+            encoding="utf-8",
+        )
+        return target
+
+    return apply
+
+
+@pytest.fixture
+def agent_fixture():
+    """Read one of the checked-in provider output fixtures.
+
+    They are synthetic and sanitised; see ``tests/fixtures/agents/README.md``.
+    """
+
+    def read(name: str) -> str:
+        return (AGENT_FIXTURES_DIR / name).read_text(encoding="utf-8")
+
+    return read
+
+
+@pytest.fixture
+def agent_lines(agent_fixture):
+    """One provider fixture, split into the lines a process would emit."""
+
+    def read(name: str) -> list[str]:
+        return [line for line in agent_fixture(name).splitlines() if line.strip()]
+
+    return read
+
+
+@pytest.fixture
+def managed_agent_factory(fixed_clock, resolver_factory, agent_fixture):
+    """Build a real provider adapter whose CLI is a scripted fake process.
+
+    The adapter is the production one - the same detection, the same argument
+    building - with only the operating system replaced.
+    """
+
+    def build(
+        adapter_type: type[ManagedCliAgentAdapter],
+        *,
+        executable: str = "cli",
+        version: str = "1.0.0",
+        help_name: str | None = None,
+        help_text: str | None = None,
+        installed: bool = True,
+        runner: FakeProcessRunner | None = None,
+        settings: AgentSettings | None = None,
+    ) -> tuple[ManagedCliAgentAdapter, FakeProcessRunner]:
+        resolved_runner = runner or FakeProcessRunner()
+        agent_settings = settings or AgentSettings(executable=executable)
+
+        if installed:
+            resolved_help = help_text
+            if resolved_help is None and help_name is not None:
+                resolved_help = agent_fixture(help_name)
+            resolved_runner.register([executable, "--version"], stdout=version)
+            for arguments in (["--help"], ["exec", "--help"]):
+                resolved_runner.register([executable, *arguments], stdout=resolved_help or "")
+
+        available = {executable: f"C:/fake/{executable}.exe"} if installed else {}
+        adapter = adapter_type(
+            agent_settings,
+            resolved_runner,
+            resolver=resolver_factory(available),
+            clock=fixed_clock,
+        )
+        return adapter, resolved_runner
+
+    return build
+
+
+@pytest.fixture
+def execution_repository(storage_layout: StorageLayout) -> FileSystemExecutionRepository:
+    """Execution logs and records under the temporary storage root."""
+    return FileSystemExecutionRepository(storage_layout)
+
+
+@pytest.fixture
+def lease_manager(storage_layout: StorageLayout, fixed_clock: FixedClock) -> FileTaskLeaseManager:
+    """Cross-process task lease over the temporary storage root."""
+    return FileTaskLeaseManager(storage_layout, fixed_clock)
+
+
+@pytest.fixture
+def capability_service_factory(fixed_clock: FixedClock):
+    """Build the capability service over a registry of test adapters."""
+
+    def build(*adapters: AgentAdapter) -> AgentCapabilityService:
+        return AgentCapabilityService(AgentRegistry(adapters), fixed_clock)
+
+    return build
+
+
+@pytest.fixture
+def supervisor_factory(execution_repository, fixed_clock):
+    """Assemble a supervisor over test doubles."""
+
+    def build(
+        services: TaskServices,
+        runner: FakeProcessRunner,
+        *,
+        settings: ExecutionSettings | None = None,
+    ) -> AgentExecutionSupervisor:
+        return AgentExecutionSupervisor(
+            services,
+            execution_repository,
+            AgentCapabilityService(services.registry, fixed_clock),
+            runner,
+            settings=settings or ExecutionSettings(),
+        )
 
     return build
 

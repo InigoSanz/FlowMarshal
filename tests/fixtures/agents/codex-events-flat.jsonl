@@ -1,0 +1,5 @@
+{"type":"thread.started","thread_id":"99999999-8888-7777-6666-555555555555","model":"test-model"}
+{"type":"item.completed","item":{"type":"agent_message","text":"Inspected the repository."}}
+{"type":"command.started","command":["pytest"]}
+{"type":"command.finished","exit_code":0}
+{"type":"turn.completed","text":"Done.\n\n```json\n{\"status\": \"completed\", \"summary\": \"Nothing needed changing\", \"completed\": [], \"pending\": [], \"questions\": [], \"commands_run\": [\"pytest\"]}\n```"}

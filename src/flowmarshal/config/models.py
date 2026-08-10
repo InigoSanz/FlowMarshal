@@ -17,8 +17,10 @@ from flowmarshal.domain.agents import AgentCapabilities, AgentId
 
 __all__ = [
     "DEFAULT_AGENT_EXECUTABLES",
+    "MAX_PARALLEL_AGENTS",
     "AgentSettings",
     "DefaultsSettings",
+    "ExecutionSettings",
     "FlowMarshalConfig",
     "ProcessSettings",
     "ProjectSettings",
@@ -51,9 +53,20 @@ class AgentSettings(BaseModel):
     """Arguments used by ``agent probe``. Empty disables the version query."""
 
     probe_timeout_seconds: float = Field(default=15.0, gt=0)
+    planning_timeout_seconds: float = Field(default=600.0, gt=0, le=86_400.0)
+    planning_retry_attempts: int = Field(default=1, ge=0, le=3)
+    """Automatic corrections allowed when this agent returns an invalid plan.
+
+    One by default, and never applied to a quota, auth or timeout failure:
+    retrying those spends the user's quota on a request that already failed.
+    """
 
     capabilities: AgentCapabilities | None = None
-    """Overrides the adapter's declared capabilities. ``None`` keeps them."""
+    """Overrides the adapter's declared capabilities. ``None`` keeps them.
+
+    From phase 5 these are only a *declaration*: what FlowMarshal acts on comes
+    from probing the installed CLI (ADR-0013).
+    """
 
 
 class ProjectSettings(BaseModel):
@@ -146,6 +159,32 @@ class ProcessSettings(BaseModel):
     kill_grace_seconds: float = Field(default=3.0, gt=0)
 
 
+#: Upper bound on concurrent agents. Not a performance guess: each one owns a
+#: worktree and a provider session, and a machine running sixteen coding agents
+#: at once has stopped being supervisable by the person sitting at it.
+MAX_PARALLEL_AGENTS = 8
+
+
+class ExecutionSettings(BaseModel):
+    """How managed agent runs behave (phase 5)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    max_parallel: int = Field(default=2, ge=1, le=MAX_PARALLEL_AGENTS)
+    """Agents FlowMarshal may run at the same time."""
+
+    default_timeout_seconds: float = Field(default=3600.0, gt=0, le=86_400.0)
+
+    log_max_bytes: int = Field(default=10 * 1024 * 1024, ge=64 * 1024)
+    """Cap per stream, per execution. Beyond it the log is truncated with a marker."""
+
+    redaction_patterns: list[str] = Field(default_factory=list)
+    """Extra regular expressions redacted from logs, on top of the built-ins."""
+
+    secret_flags: list[str] = Field(default_factory=list)
+    """Extra argument names whose value is redacted, on top of the built-ins."""
+
+
 def default_agent_settings() -> dict[str, AgentSettings]:
     """The built-in agent map.
 
@@ -174,6 +213,7 @@ class FlowMarshalConfig(BaseModel):
     workspace: WorkspaceSettings = Field(default_factory=WorkspaceSettings)
     pty: PtySettings = Field(default_factory=PtySettings)
     processes: ProcessSettings = Field(default_factory=ProcessSettings)
+    execution: ExecutionSettings = Field(default_factory=ExecutionSettings)
 
     @field_validator("agents")
     @classmethod

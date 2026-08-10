@@ -266,6 +266,15 @@ class GitClient(ABC):
     # -- refs -------------------------------------------------------------- #
 
     @abstractmethod
+    async def commits_since(self, cwd: Path, base_commit: str) -> tuple[str, ...]:
+        """Commit subjects between ``base_commit`` and HEAD, newest first.
+
+        Used to notice that an agent committed. FlowMarshal owns the branch
+        lifecycle, so a commit it did not make is reported for review - never
+        rewritten or removed, because the work in it is real.
+        """
+
+    @abstractmethod
     async def is_valid_branch_name(self, name: str) -> bool:
         """Ask git itself whether ``name`` is an acceptable branch ref.
 

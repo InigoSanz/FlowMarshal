@@ -1,0 +1,8 @@
+{"id":"0","msg":{"type":"session_configured","session_id":"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee","model":"test-model","sandbox":"workspace-write","future_field":42}}
+{"id":"1","msg":{"type":"agent_message","message":"Looking at the web client before touching it."}}
+{"id":"2","msg":{"type":"exec_command_begin","command":["npm","test"],"cwd":"/workspace"}}
+{"id":"3","msg":{"type":"exec_command_end","exit_code":1,"duration_ms":4200}}
+{"id":"4","msg":{"type":"error","message":"the test command failed; retrying with the fixture updated"}}
+{"id":"5","msg":{"type":"exec_command_begin","command":["npm","test"]}}
+{"id":"6","msg":{"type":"exec_command_end","exit_code":0}}
+{"id":"7","msg":{"type":"task_complete","last_agent_message":"Wired the orders screen.\n\n```json\n{\"status\": \"completed\", \"summary\": \"Orders screen now calls the endpoint\", \"completed\": [\"screen\"], \"pending\": [], \"questions\": [], \"commands_run\": [\"npm test\"]}\n```"}}

@@ -245,14 +245,14 @@ async def test_an_unknown_agent_is_refused(services, git_repository) -> None:
         await start(services, created.spec.id, "gemini")
 
 
-async def test_a_real_agent_is_not_executable_yet(services, git_repository) -> None:
+async def test_a_real_agent_is_not_driven_in_process(services, git_repository) -> None:
+    """``task start`` is the in-process path; real CLIs run through ``flowmarshal run``."""
     created = await create_task(services, git_repository)
 
     with pytest.raises(AgentNotExecutableError) as excinfo:
         await start(services, created.spec.id, "claude")
 
-    assert "cannot be executed yet" in str(excinfo.value)
-    assert "phase 5" in str(excinfo.value)
+    assert "external processes" in str(excinfo.value)
 
 
 async def test_an_unknown_task_is_refused(services) -> None:
@@ -625,15 +625,35 @@ async def test_handoff_from_a_terminal_assignment_is_refused(
     assert "HANDED_OFF" in str(excinfo.value)
 
 
-async def test_handoff_to_a_non_executable_agent_is_refused(services, git_repository) -> None:
+async def test_handoff_to_a_real_agent_is_allowed_from_phase_5(services, git_repository) -> None:
+    """The quota case: work moves to another agent, in the same workspace."""
     created = await create_task(services, git_repository)
     started = await start(services, created.spec.id)
 
-    with pytest.raises(AgentNotExecutableError):
+    result = await HandoffService(services).execute(
+        created.spec.id,
+        source_assignment_id=started.assignment.assignment_id,
+        target_agent_id="claude",
+    )
+
+    assert result.target.agent_id == "claude"
+    state = await services.project(created.spec.id)
+    source_workspace = state.workspace_for(started.assignment.assignment_id)
+    target_workspace = state.workspace_for(result.target.assignment_id)
+    assert source_workspace is not None
+    assert target_workspace is not None
+    assert target_workspace.id == source_workspace.id
+
+
+async def test_handoff_to_an_unknown_agent_is_refused(services, git_repository) -> None:
+    created = await create_task(services, git_repository)
+    started = await start(services, created.spec.id)
+
+    with pytest.raises(UnknownAgentError):
         await HandoffService(services).execute(
             created.spec.id,
             source_assignment_id=started.assignment.assignment_id,
-            target_agent_id="claude",
+            target_agent_id="gemini",
         )
 
 

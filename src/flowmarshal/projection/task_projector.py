@@ -17,6 +17,9 @@ from collections.abc import Iterable
 
 from flowmarshal.domain.assignments import Assignment, AssignmentStatus
 from flowmarshal.domain.events import (
+    AgentExecutionBlockedEvent,
+    AgentExecutionFinishedEvent,
+    AgentExecutionStartedEvent,
     AssignmentCompletedEvent,
     AssignmentCreatedEvent,
     AssignmentStartedEvent,
@@ -34,11 +37,57 @@ from flowmarshal.domain.events import (
     WorkspaceRemovedEvent,
 )
 from flowmarshal.domain.plans import PlanRevisionRef, PlanStatus, TaskPlan
+from flowmarshal.domain.runs import (
+    ExecutionOutcome,
+    ExecutionStatus,
+    ExecutionSummary,
+    ExecutionTrigger,
+    assignment_status_for,
+)
 from flowmarshal.domain.tasks import CheckpointRef, TaskState, TaskStatus
 from flowmarshal.domain.workspaces import Workspace, WorkspaceKind, WorkspaceStatus
 from flowmarshal.errors import InvalidTransitionError, ProjectionError
 
 __all__ = ["TaskProjector", "project_task"]
+
+#: Statuses an assignment may be in when a new execution starts. A blocked or
+#: waiting assignment is resumable: that is what ``continue-assignment`` is for.
+_STARTABLE_ASSIGNMENT_STATUSES: frozenset[AssignmentStatus] = frozenset(
+    {
+        AssignmentStatus.PENDING,
+        AssignmentStatus.READY,
+        AssignmentStatus.WAITING_FOR_USER,
+        AssignmentStatus.BLOCKED,
+        AssignmentStatus.BLOCKED_QUOTA,
+    }
+)
+
+#: Statuses from which an assignment may be recorded as completed.
+_COMPLETABLE_ASSIGNMENT_STATUSES: frozenset[AssignmentStatus] = frozenset(
+    {AssignmentStatus.RUNNING, AssignmentStatus.WAITING_FOR_USER}
+)
+
+
+def _execution_status(value: str) -> ExecutionStatus:
+    """Parse a status from an event, tolerating one written by a newer build."""
+    try:
+        return ExecutionStatus(value)
+    except ValueError:
+        return ExecutionStatus.FAILED
+
+
+def _execution_outcome(value: str) -> ExecutionOutcome:
+    try:
+        return ExecutionOutcome(value)
+    except ValueError:
+        return ExecutionOutcome.FAILED
+
+
+def _execution_trigger(value: str) -> ExecutionTrigger:
+    try:
+        return ExecutionTrigger(value)
+    except ValueError:
+        return ExecutionTrigger.RUN
 
 
 class TaskProjector:
@@ -103,6 +152,7 @@ class _StateBuilder:
         "_assignments",
         "_checkpoints",
         "_created_at",
+        "_executions",
         "_last_sequence",
         "_plans",
         "_status",
@@ -123,6 +173,7 @@ class _StateBuilder:
         self._checkpoints: list[CheckpointRef] = []
         self._workspaces: dict[str, Workspace] = {}
         self._plans: dict[str, TaskPlan] = {}
+        self._executions: dict[str, ExecutionSummary] = {}
 
     def build(self) -> TaskState:
         return TaskState(
@@ -136,6 +187,7 @@ class _StateBuilder:
             checkpoints=list(self._checkpoints),
             workspaces=list(self._workspaces.values()),
             plans=list(self._plans.values()),
+            executions=list(self._executions.values()),
         )
 
     def apply(self, event: TaskEvent) -> None:
@@ -170,6 +222,12 @@ class _StateBuilder:
             self._apply_plan_approved(event)
         elif isinstance(event, PlanRejectedEvent):
             self._apply_plan_rejected(event)
+        elif isinstance(event, AgentExecutionStartedEvent):
+            self._apply_execution_started(event)
+        elif isinstance(event, AgentExecutionFinishedEvent):
+            self._apply_execution_finished(event)
+        elif isinstance(event, AgentExecutionBlockedEvent):
+            self._apply_execution_blocked(event)
 
         self._last_sequence = event.sequence
         self._updated_at = event.occurred_at
@@ -329,12 +387,16 @@ class _StateBuilder:
     def _apply_assignment_completed(self, event: AssignmentCompletedEvent) -> None:
         payload = event.payload
         assignment = self._require_assignment(event, payload.assignment_id)
-        if assignment.status is not AssignmentStatus.RUNNING:
+        # RUNNING covers the phase 4 fake-completion path. WAITING_FOR_USER is
+        # where a real agent's finished execution leaves the assignment: the
+        # process is over, and a human accepts the work explicitly (ADR-0014).
+        if assignment.status not in _COMPLETABLE_ASSIGNMENT_STATUSES:
             raise InvalidTransitionError(
                 event.sequence,
                 str(event.event_type),
                 f"assignment {assignment.assignment_id} is {assignment.status}; only a "
-                f"{AssignmentStatus.RUNNING} assignment can complete",
+                f"{AssignmentStatus.RUNNING} or {AssignmentStatus.WAITING_FOR_USER} "
+                f"assignment can complete",
             )
         self._assignments[payload.assignment_id] = assignment.model_copy(
             update={
@@ -343,6 +405,107 @@ class _StateBuilder:
                 "updated_at": event.occurred_at,
             }
         )
+
+    # -- executions ----------------------------------------------------- #
+
+    def _apply_execution_started(self, event: AgentExecutionStartedEvent) -> None:
+        payload = event.payload
+        if self._status is not TaskStatus.ACTIVE:
+            raise InvalidTransitionError(
+                event.sequence,
+                str(event.event_type),
+                f"the task is {self._status}; an execution can only start on an "
+                f"{TaskStatus.ACTIVE} task",
+            )
+        if payload.execution_id in self._executions:
+            raise InvalidTransitionError(
+                event.sequence,
+                str(event.event_type),
+                f"execution {payload.execution_id} was already started",
+            )
+
+        assignment = self._require_assignment(event, payload.assignment_id)
+        if assignment.status not in _STARTABLE_ASSIGNMENT_STATUSES:
+            raise InvalidTransitionError(
+                event.sequence,
+                str(event.event_type),
+                f"assignment {assignment.assignment_id} is {assignment.status}; a new "
+                f"execution needs it to be startable or resumable",
+            )
+
+        self._executions[payload.execution_id] = ExecutionSummary(
+            execution_id=payload.execution_id,
+            assignment_id=payload.assignment_id,
+            agent_id=payload.agent_id,
+            status=ExecutionStatus.RUNNING,
+            trigger=_execution_trigger(payload.trigger),
+            started_at=event.occurred_at,
+            process_id=payload.process_id,
+            invocation_profile=payload.invocation_profile,
+            model=payload.model,
+        )
+        self._assignments[payload.assignment_id] = assignment.model_copy(
+            update={
+                "status": AssignmentStatus.RUNNING,
+                "execution_id": payload.execution_id,
+                "workspace_id": payload.workspace_id or assignment.workspace_id,
+                "updated_at": event.occurred_at,
+            }
+        )
+
+    def _apply_execution_finished(self, event: AgentExecutionFinishedEvent) -> None:
+        payload = event.payload
+        execution = self._require_execution(event, payload.execution_id)
+        status = _execution_status(payload.status)
+
+        self._executions[payload.execution_id] = execution.model_copy(
+            update={
+                "status": status,
+                "outcome": _execution_outcome(payload.outcome),
+                "finished_at": event.occurred_at,
+                "exit_code": payload.exit_code,
+                "session_id": payload.session_id or execution.session_id,
+                "summary": payload.summary,
+                "scope_violations": payload.scope_violations,
+                "unexpected_commits": payload.unexpected_commits,
+                "duration_seconds": payload.duration_seconds,
+            }
+        )
+
+        # The assignment follows the execution, but never all the way to
+        # COMPLETED: a process exiting cleanly is not a finished assignment.
+        assignment = self._require_assignment(event, payload.assignment_id)
+        next_status = assignment_status_for(status)
+        if next_status is not None and assignment.status is AssignmentStatus.RUNNING:
+            self._assignments[payload.assignment_id] = assignment.model_copy(
+                update={"status": next_status, "updated_at": event.occurred_at}
+            )
+
+    def _apply_execution_blocked(self, event: AgentExecutionBlockedEvent) -> None:
+        """Annotate an execution with what the user has to resolve.
+
+        Deliberately does not move the assignment: ``AGENT_EXECUTION_FINISHED``
+        owns every status transition, so there is exactly one place where an
+        assignment's status can change because of an execution.
+        """
+        payload = event.payload
+        execution = self._require_execution(event, payload.execution_id)
+        self._executions[payload.execution_id] = execution.model_copy(
+            update={
+                "blocked_detail": payload.detail,
+                "suggested_command": payload.suggested_command,
+            }
+        )
+
+    def _require_execution(self, event: TaskEvent, execution_id: str) -> ExecutionSummary:
+        execution = self._executions.get(execution_id)
+        if execution is None:
+            raise InvalidTransitionError(
+                event.sequence,
+                str(event.event_type),
+                f"execution {execution_id} was never started",
+            )
+        return execution
 
     # -- plans ---------------------------------------------------------- #
 
@@ -458,6 +621,8 @@ class _StateBuilder:
                 plan_id=plan.plan_id,
                 plan_revision=payload.revision,
                 plan_assignment_key=mapping.key,
+                role=mapping.role,
+                goal=mapping.goal,
                 depends_on=list(mapping.depends_on),
                 path_claims=list(mapping.path_claims),
                 acceptance_criteria=list(mapping.acceptance_criteria),

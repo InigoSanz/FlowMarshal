@@ -1,11 +1,12 @@
 # Arquitectura
 
-Este documento describe **lo que existe hoy** (fases 1 a 4). Para el producto
+Este documento describe **lo que existe hoy** (fases 1 a 5). Para el producto
 completo, consulta [`../PROJECT_GUIDE.md`](../PROJECT_GUIDE.md); para lo que
 falta, [`backlog.md`](backlog.md). Los ciclos de vida tienen sus propios
 documentos: [`task-lifecycle.md`](task-lifecycle.md),
-[`workspace-lifecycle.md`](workspace-lifecycle.md) y
-[`planning-lifecycle.md`](planning-lifecycle.md).
+[`workspace-lifecycle.md`](workspace-lifecycle.md),
+[`planning-lifecycle.md`](planning-lifecycle.md) y
+[`execution-lifecycle.md`](execution-lifecycle.md).
 
 ---
 
@@ -68,7 +69,12 @@ instrumentable.
 | `ProcessRunner` | `domain/process.py` | `AsyncioProcessRunner`, `FakeProcessRunner` |
 | `AgentAdapter` | `domain/agents.py` | `Claude`/`Codex`/`Cursor`/`Antigravity`, `FakeAgentAdapter` |
 | `ExecutableAgentAdapter` | `domain/execution.py` | `FakeAgentAdapter` (solo) |
-| `PlanningAgentAdapter` | `domain/planning.py` | `FakeAgentAdapter` (solo) |
+| `PlanningAgentAdapter` | `domain/planning.py` | `FakeAgentAdapter` + los cuatro CLI |
+| `ManagedAgentAdapter` | `domain/managed.py` | `Claude`/`Codex`/`Cursor`/`Antigravity` |
+| `AgentInvocationBuilder` | `domain/invocation.py` | Cada adaptador gestionado |
+| `AgentStreamParser` | `domain/agent_events.py` | `ClaudeStream`, `CodexJsonl`, `Text` |
+| `ExecutionRepository` | `storage/execution_repository.py` | `FileSystemExecutionRepository` |
+| `TaskLeaseManager` | `storage/lease.py` | `FileTaskLeaseManager` |
 | `ConfigurationLoader` | `config/loader.py` | `YamlConfigurationLoader` |
 | `Clock` | `domain/clock.py` | `SystemClock`, `FixedClock` |
 | `IdGenerator` | `domain/ids.py` | `SecretsIdGenerator`, `SequentialIdGenerator` |
@@ -134,11 +140,24 @@ fase 4 solo lo implementa `FakeAgentAdapter`, y quien planifica estrecha con
 `isinstance` y lanza `AgentCannotPlanError` si no. Ver
 [ADR-0012](adr/0012-planning-agent-adapter.md).
 
-| Contrato | Garantiza | Implementaciones (fase 4) |
+| Contrato | Garantiza | Implementaciones (fase 5) |
 | --- | --- | --- |
 | `AgentAdapter` | metadatos, `probe` | los cinco |
-| `ExecutableAgentAdapter` | `start`, checkpoints, `cancel` | solo `fake` |
-| `PlanningAgentAdapter` | `propose_plan` | solo `fake` |
+| `ExecutableAgentAdapter` | `start`, checkpoints, `cancel` **en proceso** | solo `fake` |
+| `PlanningAgentAdapter` | `propose_plan` | `fake` y los CLI que lo permitan |
+| `ManagedAgentAdapter` | sondeo, invocación, parser, evidencias | los cuatro CLI |
+
+`ManagedAgentAdapter` es el contrato de la fase 5: un agente que FlowMarshal
+conduce **como proceso externo**. No ejecuta nada él mismo - dice qué ejecutar,
+cómo leer la respuesta y cómo son sus fallos; lanzar es cosa del supervisor a
+través de `ProcessRunner` ([ADR-0014](adr/0014-managed-agent-execution.md)).
+
+Qué puede hacer cada CLI **no se declara, se observa**: `probe_runtime` lee
+`--version` y `--help` y produce una `AgentRuntimeCapabilities`. Cuando la
+configuración y la sonda discrepan, gana la sonda
+([ADR-0013](adr/0013-runtime-agent-capability-probing.md)), y FlowMarshal nunca
+emite un flag que desactive las protecciones de un proveedor
+([ADR-0016](adr/0016-safe-headless-provider-policy.md)).
 
 `ExternalCliAgentAdapter` concentra toda la lógica de sondeo; las cuatro
 subclases reales solo aportan identidad y capacidades declaradas.
@@ -284,6 +303,13 @@ src/flowmarshal/
 │   ├── branch_policy.py   nombres de rama derivados SOLO de identificadores
 │   ├── events.py          union discriminada de eventos + TaskEventFactory
 │   ├── checkpoints.py     CheckpointManifest, contribucion del agente
+│   ├── capabilities.py    lo que un CLI instalado sabe hacer, observado
+│   ├── invocation.py      AgentInvocation + AgentInvocationBuilder
+│   ├── managed.py         ManagedAgentAdapter + clasificacion de resultados
+│   ├── agent_events.py    vocabulario neutral de eventos de proveedor
+│   ├── runs.py            ExecutionRecord/Status/Outcome, sesiones
+│   ├── scope.py           que cambio el agente frente a lo que reclamo
+│   ├── redaction.py       redaccion de secretos conocidos, y sus limites
 │   ├── plans.py           PlanDocument, PlanRevisionContent, TaskPlan
 │   ├── path_claims.py     PathClaim + analisis conservador de solapamiento
 │   ├── plan_validation.py severidades, codigos e informe
@@ -304,6 +330,15 @@ src/flowmarshal/
 │   ├── remove_workspace.py   retirada conservadora
 │   ├── reconcile_workspaces.py
 │   ├── create_checkpoint.py handoff.py rebuild_state.py
+│   ├── supervisor.py      lanza un agente, lo vigila, registra el final
+│   ├── run_task.py        el planificador de flowmarshal run
+│   ├── capabilities.py    sondeo cacheado + config vs realidad
+│   ├── execution_prompt.py  el contrato neutral que recibe el agente
+│   ├── prompt_context.py  reune estado, Git y ficheros del proyecto
+│   ├── accept_assignment.py  aceptacion humana provisional
+│   ├── continue_assignment.py  otro turno del mismo agente
+│   ├── execution_queries.py  listar, mostrar y reconciliar ejecuciones
+│   ├── scope_check.py     comparacion posterior con los path claims
 │   ├── plan_authoring.py  generate / import / revise / regenerate
 │   ├── plan_revisions.py  escribe la revision y compensa si falla el evento
 │   ├── approve_plan.py    previsualiza, aprueba, rechaza
@@ -323,6 +358,8 @@ src/flowmarshal/
 │   ├── task_repository.py contrato y proyeccion en YAML
 │   ├── checkpoint_repository.py
 │   ├── plan_repository.py revisiones inmutables + verificacion de digest
+│   ├── execution_repository.py  runs/<EXEC-…>/, logs con tope y marcador
+│   ├── lease.py           un solo escritor por tarea, lock del SO
 │   └── workspace_repository.py
 ├── processes/
 │   ├── executables.py     resolucion con PATHEXT
@@ -340,6 +377,9 @@ src/flowmarshal/
 │   └── scaffold.py        generacion de .flowmarshal/
 ├── agents/
 │   ├── base.py            ExternalCliAgentAdapter
+│   ├── managed_base.py    sondeo, deteccion por marcadores, planificacion
+│   ├── safety.py          flags que FlowMarshal nunca emite
+│   ├── parsers/           uno por proveedor: claude_stream, codex_jsonl, text
 │   ├── claude.py codex.py cursor.py antigravity.py fake.py
 │   └── registry.py        AgentRegistry, build_registry
 ├── diagnostics/
@@ -352,13 +392,14 @@ src/flowmarshal/
 │   ├── logging_setup.py
 │   └── commands/          doctor.py init.py config.py agent.py
 │                          task.py checkpoint.py handoff.py status.py logs.py
-│                          workspace.py plan.py
+│                          workspace.py plan.py run.py execution.py
 └── ui/
     ├── console.py
-    ├── tables.py           fase 1
-    ├── task_tables.py      fase 2
-    ├── workspace_tables.py fase 3
-    └── plan_tables.py      fase 4
+    ├── tables.py            fase 1
+    ├── task_tables.py       fase 2
+    ├── workspace_tables.py  fase 3
+    ├── plan_tables.py       fase 4
+    └── execution_tables.py  fase 5
 ```
 
 ---
@@ -471,6 +512,12 @@ desarrollador.
 | Rutas | Directorios temporales, junctions | Lista blanca, fingerprints, longitud, reparse points |
 | Planificación | Modelos construidos a mano | Grafo, solapamiento de rutas, severidades, digests |
 | Contexto | Repositorios temporales reales | Lista blanca de lectura, `.env` nunca leído, recortes |
+| Capacidades | Textos de ayuda como fixture | Detección por versión/ayuda, CLI ausente, config vs sonda |
+| Invocaciones | Adaptadores reales, SO falso | argv exacto, ningún flag prohibido, prompt por stdin |
+| Parsers | Fixtures JSONL sintéticos | Campos desconocidos, stream truncado, error no fatal |
+| Ejecución | `FakeProcessRunner` con guion | Éxito, cuota, timeout, cancelación, logs, sesión |
+| Concurrencia | Procesos falsos con retardo | `max_parallel`, DAG, Ctrl+C, reconciliación |
+| Lease | Un intérprete Python aparte | Segundo escritor rechazado, lectores permitidos |
 | Worktrees | Repositorios temporales reales | Aislamiento, commit base, compensación, retirada, reconciliación |
 | Integración Git | Repositorios temporales reales | Rama, HEAD desprendido, sin commits, evidencia de checkpoint |
 | CLI | `typer.testing.CliRunner` | Códigos de salida y salida por consola |
@@ -481,7 +528,13 @@ Invariantes de la suite:
   reciben un resolutor de ejecutables inyectado, de modo que el resultado no
   depende de lo que el desarrollador tenga instalado. En los tests de tareas, el
   resolutor devuelve siempre `None`, así que los adaptadores reales ni siquiera
-  se pueden resolver.
+  se pueden resolver. Desde la fase 5 los tests de CLI, que sí atraviesan el
+  composition root real y leen el PATH real, apuntan además cada agente a un
+  ejecutable imposible mediante un `project.yaml` de prueba: la garantía no puede
+  depender de que la máquina del desarrollador no tenga `claude` instalado.
+- Las salidas de proveedor usadas en las pruebas son **sintéticas y saneadas**
+  (`tests/fixtures/agents/README.md`): identificadores de sesión evidentes,
+  rutas inventadas y ningún dato personal.
 - **Ninguna prueba toca el `%USERPROFILE%` ni el `%LOCALAPPDATA%` reales**,
   gracias a dos fixtures `autouse` que redirigen `FLOWMARSHAL_HOME` y
   `FLOWMARSHAL_STORAGE_ROOT`.
@@ -504,15 +557,14 @@ exige exactamente 1.000 eventos, todas las líneas JSON válidas y las secuencia
 Ninguna de estas piezas está esbozada en el código. Se añadirán cuando les
 toque, no como huecos vacíos:
 
-- **Ejecución de agentes reales.** Solo `fake` implementa
-  `ExecutableAgentAdapter`; los cuatro CLI siguen limitados a metadatos y
-  diagnóstico hasta la fase 5.
-- **Planificación con agentes reales.** El contrato `PlanningAgentAdapter`
-  existe y la fase 4 lo recorre entero, pero solo `fake` lo implementa: su
-  propuesta por defecto es una única asignación que hace todo. Un plan de verdad
-  se escribe a mano y se importa, hasta la fase 5.
-- Orquestador multiagente: ejecutar en paralelo los niveles que el plan declara
-  paralelizables.
+- **Implementación con un CLI cuyo único modo de escritura sea un bypass.**
+  FlowMarshal no desactiva protecciones para conseguirlo, así que ese agente no
+  implementa hasta la fase 6
+  ([ADR-0016](adr/0016-safe-headless-provider-policy.md)). Qué agentes caen ahí
+  depende de la versión instalada en cada máquina y lo dice `agent probe`, no
+  esta lista; los adaptadores de `cursor` y `antigravity` además no se han podido
+  contrastar contra sus binarios.
+- **Attach interactivo** a un agente en marcha, y todo lo que necesita un PTY.
 - Fusión de ramas y detección de conflictos. El workspace de integración se
   prepara vacío; `commit`, `merge` y `detect_conflicts` llegan en la fase 7.
 - Motor de verificación. El **modelo** `VerificationSuite` existe porque `init`
@@ -542,3 +594,7 @@ toque, no como huecos vacíos:
 | [0010](adr/0010-immutable-plan-revisions.md) | Revisiones de plan inmutables y verificables |
 | [0011](adr/0011-plan-approval-as-aggregate-event.md) | La aprobación es un único evento agregado |
 | [0012](adr/0012-planning-agent-adapter.md) | Planificar es una capacidad aparte |
+| [0013](adr/0013-runtime-agent-capability-probing.md) | Las capacidades se observan, no se presuponen |
+| [0014](adr/0014-managed-agent-execution.md) | Asignación vs ejecución, y el supervisor |
+| [0015](adr/0015-single-writer-task-lease.md) | Un solo escritor por tarea, entre procesos |
+| [0016](adr/0016-safe-headless-provider-policy.md) | Antes `INTERACTIVE_REQUIRED` que bajar defensas |

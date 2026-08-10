@@ -7,9 +7,11 @@ from typing import Annotated
 
 import typer
 
-from flowmarshal.cli.context import build_context, handled_errors
+from flowmarshal.cli.context import AppContext, build_context, handled_errors
 from flowmarshal.domain.agents import AgentProbeResult
+from flowmarshal.domain.capabilities import AgentRuntimeCapabilities
 from flowmarshal.ui.console import build_console
+from flowmarshal.ui.execution_tables import render_capability_matrix
 from flowmarshal.ui.tables import render_agents, render_probe
 
 __all__ = ["agent_app"]
@@ -35,20 +37,40 @@ def list_agents() -> None:
 @agent_app.command("probe")
 def probe(
     agent: Annotated[
-        str,
+        str | None,
         typer.Argument(help="Agent id: claude, codex, cursor, antigravity or fake."),
-    ],
+    ] = None,
+    capabilities: Annotated[
+        bool,
+        typer.Option("--capabilities", "-c", help="Show the observed capability matrix."),
+    ] = False,
+    verbose_evidence: Annotated[
+        bool,
+        typer.Option("--evidence", help="Quote the help output each conclusion came from."),
+    ] = False,
 ) -> None:
-    """Check whether an agent's executable is available.
+    """Check what an agent's CLI is, and what it can actually do.
 
-    Runs the configured version query when one is set. A missing ``--version``
-    flag or a non-zero exit code is reported, not raised: the agent is still
-    usable. Exits 1 when the agent cannot be used at all.
+    Without arguments, shows the capability matrix for every agent driven as an
+    external process. With an agent id, probes that one.
+
+    Everything here is non-agentive: ``--version`` and ``--help`` only. No prompt
+    is sent, no quota is consumed, and no credential is read. What the matrix
+    reports comes from the installed binary, not from configuration - when the
+    two disagree, the probe wins.
     """
     console = build_console()
 
     with handled_errors(console):
         context = build_context()
+
+        if agent is None or capabilities:
+            matrix = asyncio.run(
+                context.capabilities.probe_all() if agent is None else _one(context, agent)
+            )
+            render_capability_matrix(console, matrix, verbose=verbose_evidence)
+            return
+
         adapter = context.registry.get(agent)
         result: AgentProbeResult = asyncio.run(adapter.probe())
 
@@ -56,3 +78,8 @@ def probe(
 
     if not result.available:
         raise typer.Exit(1)
+
+
+async def _one(context: AppContext, agent_id: str) -> tuple[AgentRuntimeCapabilities, ...]:
+    """Probe a single agent and return it as a one-row matrix."""
+    return (await context.capabilities.probe(agent_id),)

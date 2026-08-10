@@ -18,7 +18,7 @@ from flowmarshal.domain.planning import (
     PlanningResponse,
 )
 from flowmarshal.domain.plans import PlanExecutionMode
-from flowmarshal.errors import PlanningError
+from flowmarshal.errors import AgentCannotPlanError, PlanningError
 from flowmarshal.processes.fake import FakeProcessRunner
 
 COLLECTED_AT = datetime(2026, 8, 6, 11, 0, tzinfo=UTC)
@@ -58,15 +58,22 @@ def test_the_fake_agent_implements_all_three_contracts(fake_agent) -> None:
     assert isinstance(fake_agent, ExecutableAgentAdapter)
 
 
-def test_a_real_cli_agent_cannot_plan_in_this_phase(resolver_factory) -> None:
-    """Planning is a separate capability, and no real CLI has it yet (ADR-0012)."""
+async def test_a_real_cli_agent_plans_only_when_its_probe_allows_it(resolver_factory) -> None:
+    """Phase 5 gave the real adapters the planning contract (ADR-0012).
+
+    Implementing it is not the same as being able to use it: with the CLI
+    absent, the probe finds nothing and planning is refused rather than
+    attempted.
+    """
     adapter = ClaudeAgentAdapter(
         AgentSettings(executable="claude"),
         FakeProcessRunner(),
         resolver=resolver_factory({}),
     )
 
-    assert not isinstance(adapter, PlanningAgentAdapter)
+    assert isinstance(adapter, PlanningAgentAdapter)
+    with pytest.raises(AgentCannotPlanError):
+        await adapter.propose_plan(request())
 
 
 # --------------------------------------------------------------------------- #

@@ -3,19 +3,30 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 from typing import Annotated
 
 import typer
 
+from flowmarshal.application.accept_assignment import AcceptAssignmentService, AcceptedAssignment
 from flowmarshal.application.complete_assignment import CompleteAssignmentService
+from flowmarshal.application.continue_assignment import (
+    ContinuationOutcome,
+    ContinueAssignmentService,
+)
 from flowmarshal.application.create_assignment import CreateAssignmentService
 from flowmarshal.application.create_task import CreateTaskService, NewTaskRequest
 from flowmarshal.application.plan_queries import ListAssignmentsService
 from flowmarshal.application.queries import ListTasksService, ShowTaskService
 from flowmarshal.application.rebuild_state import RebuildTaskStateService
 from flowmarshal.application.start_assignment import StartAssignmentService
-from flowmarshal.cli.context import build_context, handled_errors
+from flowmarshal.cli.context import AppContext, build_context, handled_errors
 from flowmarshal.ui.console import build_console
+from flowmarshal.ui.execution_tables import (
+    render_acceptance,
+    render_acceptance_preview,
+    render_continuation,
+)
 from flowmarshal.ui.plan_tables import render_assignments, render_completed_assignment
 from flowmarshal.ui.task_tables import (
     render_rebuild,
@@ -235,6 +246,156 @@ def complete_assignment(
         )
 
     render_completed_assignment(console, completed)
+
+
+@task_app.command("accept-assignment")
+def accept_assignment(
+    task_id: Annotated[str, typer.Argument(help="Task the assignment belongs to.")],
+    assignment: Annotated[str, typer.Option("--assignment", "-a", help="Assignment to accept.")],
+    yes: Annotated[bool, typer.Option("--yes", "-y", help="Skip the confirmation prompt.")] = False,
+    note: Annotated[
+        str | None, typer.Option("--note", help="What you are recording about the work.")
+    ] = None,
+    accept_scope_warnings: Annotated[
+        bool,
+        typer.Option(
+            "--accept-scope-warnings",
+            help="Accept even though the agent changed files outside its declared scope.",
+        ),
+    ] = False,
+) -> None:
+    """Accept a real agent's work as finished, after looking at it.
+
+    A process exiting cleanly is not a finished assignment, so FlowMarshal waits
+    for a person. It shows the diff, the execution and any scope violation
+    first, and refuses if the last execution did not finish cleanly.
+
+    This is provisional: **human acceptance; automated verification is not
+    implemented until phase 7.**
+    """
+    console = build_console()
+
+    with handled_errors(console):
+        context = build_context()
+        service = AcceptAssignmentService(context.services, context.executions)
+
+        preview = asyncio.run(service.preview(task_id, assignment))
+        render_acceptance_preview(console, preview)
+        _confirm_acceptance(yes=yes, assignment_id=assignment)
+
+        accepted = asyncio.run(
+            _accept_with_lease(
+                context,
+                task_id,
+                assignment,
+                note=note,
+                accept_scope_warnings=accept_scope_warnings,
+            )
+        )
+
+    render_acceptance(console, accepted)
+
+
+@task_app.command("continue-assignment")
+def continue_assignment(
+    task_id: Annotated[str, typer.Argument(help="Task the assignment belongs to.")],
+    assignment: Annotated[str, typer.Option("--assignment", "-a", help="Assignment to continue.")],
+    message: Annotated[str, typer.Option("--message", "-m", help="What the agent should do next.")],
+    model: Annotated[
+        str | None, typer.Option("--model", help="Model override for this turn.")
+    ] = None,
+    timeout: Annotated[
+        float | None, typer.Option("--timeout", help="Seconds before the agent is stopped.", min=1)
+    ] = None,
+) -> None:
+    """Give the same agent another turn on the same assignment.
+
+    Not a handoff: the assignment and the workspace stay the same. When the
+    provider can resume its own session FlowMarshal resumes it, so the agent
+    keeps its context; when it cannot, the next turn is given the task, the
+    current Git state, the last checkpoint and your message.
+    """
+    console = build_console()
+
+    with handled_errors(console):
+        context = build_context()
+        outcome = asyncio.run(
+            _continue_with_lease(
+                context,
+                task_id,
+                assignment,
+                message=message,
+                model=model,
+                timeout_seconds=timeout,
+            )
+        )
+
+    render_continuation(console, outcome)
+
+
+async def _accept_with_lease(
+    context: AppContext,
+    task_id: str,
+    assignment_id: str,
+    *,
+    note: str | None,
+    accept_scope_warnings: bool,
+) -> AcceptedAssignment:
+    """Accepting writes an event, so it takes the writer lease."""
+    command = f"flowmarshal task accept-assignment {task_id}"
+    async with context.leases.hold(task_id, command=command):
+        return await AcceptAssignmentService(context.services, context.executions).execute(
+            task_id,
+            assignment_id,
+            note=note,
+            accept_scope_warnings=accept_scope_warnings,
+        )
+
+
+async def _continue_with_lease(
+    context: AppContext,
+    task_id: str,
+    assignment_id: str,
+    *,
+    message: str,
+    model: str | None,
+    timeout_seconds: float | None,
+) -> ContinuationOutcome:
+    """Another turn launches a process and writes events: writer lease.
+
+    ``timeout_seconds`` bounds the *agent process*, not this call: it is handed
+    to the supervisor, which passes it to ``ProcessRunner``.
+    """
+    service = ContinueAssignmentService(
+        context.services,
+        context.capabilities,
+        context.supervisor(),
+        settings=context.config.execution,
+    )
+    async with context.leases.hold(
+        task_id, command=f"flowmarshal task continue-assignment {task_id}"
+    ):
+        return await service.execute(
+            task_id,
+            assignment_id,
+            message=message,
+            model=model,
+            timeout_seconds=timeout_seconds,
+        )
+
+
+def _confirm_acceptance(*, yes: bool, assignment_id: str) -> None:
+    """Ask before recording a human decision, unless told not to."""
+    if yes:
+        return
+    if not sys.stdin.isatty():
+        build_console(stderr=True).print(
+            "[bold red]Error:[/] accepting needs confirmation. Re-run with --yes to accept "
+            "non-interactively."
+        )
+        raise typer.Exit(2)
+    if not typer.confirm(f"Accept {assignment_id} as finished?"):
+        raise typer.Abort
 
 
 @task_app.command("rebuild-state")

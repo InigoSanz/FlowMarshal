@@ -91,7 +91,8 @@ def build_registry(
         config: Effective configuration.
         runner: Process runner handed to the real adapters.
         resolver: PATH lookup, overridable in tests.
-        clock: Timestamp source for the fake agent's executions.
+        clock: Timestamp source for the fake agent's executions and for the
+            capability probes of the real ones.
     """
     adapters: list[AgentAdapter] = []
 
@@ -99,7 +100,7 @@ def build_registry(
         settings = config.agent(agent_id.value)
         if settings is None:
             continue
-        adapters.append(adapter_type(settings, runner, resolver=resolver))
+        adapters.append(adapter_type(settings, runner, resolver=resolver, clock=clock))
 
     fake_settings = config.agent(AgentId.FAKE.value)
     if fake_settings is not None:

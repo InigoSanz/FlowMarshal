@@ -17,7 +17,9 @@ import typer
 from rich.console import Console
 
 from flowmarshal.agents.registry import AgentRegistry, build_registry
+from flowmarshal.application.capabilities import AgentCapabilityService
 from flowmarshal.application.dependencies import TaskServices
+from flowmarshal.application.supervisor import AgentExecutionSupervisor
 from flowmarshal.config.loader import (
     ConfigurationLoader,
     LoadedConfiguration,
@@ -30,13 +32,23 @@ from flowmarshal.domain.events import TaskEventFactory
 from flowmarshal.domain.git import GitClient
 from flowmarshal.domain.ids import IdGenerator, SecretsIdGenerator
 from flowmarshal.domain.process import ProcessRunner
+from flowmarshal.domain.redaction import (
+    RedactionPolicy,
+    default_redaction_patterns,
+    default_secret_flags,
+)
 from flowmarshal.errors import FlowMarshalError
 from flowmarshal.git.cli_client import GitCliClient
 from flowmarshal.processes.asyncio_runner import AsyncioProcessRunner
 from flowmarshal.projection.task_projector import TaskProjector
 from flowmarshal.storage.checkpoint_repository import FileSystemCheckpointRepository
 from flowmarshal.storage.event_store import JsonlEventStore
+from flowmarshal.storage.execution_repository import (
+    ExecutionRepository,
+    FileSystemExecutionRepository,
+)
 from flowmarshal.storage.layout import StorageLayout
+from flowmarshal.storage.lease import FileTaskLeaseManager, TaskLeaseManager
 from flowmarshal.storage.plan_repository import FileSystemPlanRepository, PlanRepository
 from flowmarshal.storage.task_repository import FileSystemTaskRepository
 from flowmarshal.storage.workspace_paths import WORKTREE_DIRNAME, WorkspacePathPolicy
@@ -68,6 +80,35 @@ class AppContext:
 
     plans: PlanRepository
     """Immutable plan revision artefacts."""
+
+    executions: ExecutionRepository
+    """Per-execution logs, records and results."""
+
+    leases: TaskLeaseManager
+    """Single-writer lease, so two FlowMarshal processes cannot both mutate a task."""
+
+    capabilities: AgentCapabilityService
+    """Observed agent capabilities, probed once per invocation."""
+
+    def supervisor(self) -> AgentExecutionSupervisor:
+        """Build the execution supervisor for this invocation."""
+        return AgentExecutionSupervisor(
+            self.services,
+            self.executions,
+            self.capabilities,
+            self.runner,
+            settings=self.config.execution,
+            policy=self.redaction,
+        )
+
+    @property
+    def redaction(self) -> RedactionPolicy:
+        """Redaction policy: the built-in patterns plus whatever was configured."""
+        settings = self.config.execution
+        return RedactionPolicy(
+            patterns=(*default_redaction_patterns(), *settings.redaction_patterns),
+            secret_flags=(*default_secret_flags(), *settings.secret_flags),
+        )
 
     @property
     def config(self) -> FlowMarshalConfig:
@@ -141,6 +182,9 @@ def build_context(
         services=services,
         workspace_paths=workspace_paths,
         plans=FileSystemPlanRepository(layout),
+        executions=FileSystemExecutionRepository(layout),
+        leases=FileTaskLeaseManager(layout, resolved_clock),
+        capabilities=AgentCapabilityService(registry, resolved_clock),
     )
 
 

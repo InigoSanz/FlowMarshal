@@ -36,6 +36,13 @@ PLAN_SUMMARY_FILENAME = "plan.yaml"
 LOGS_DIRNAME = "logs"
 PROMPTS_DIRNAME = "prompts"
 CHECKPOINT_MANIFEST_FILENAME = "checkpoint.yaml"
+RUNS_DIRNAME = "runs"
+EXECUTION_FILENAME = "execution.yaml"
+EXECUTION_RESULT_FILENAME = "result.yaml"
+EXECUTION_EVENTS_FILENAME = "events.jsonl"
+EXECUTION_STDOUT_FILENAME = "stdout.log"
+EXECUTION_STDERR_FILENAME = "stderr.log"
+LEASE_FILENAME = "task.lock"
 
 #: Ids become directory names, so they are validated before they ever touch a
 #: path. This is what stops a crafted id from escaping the storage root.
@@ -43,6 +50,10 @@ _TASK_ID_PATTERN = re.compile(r"^FM-\d{8}-[0-9A-Z]{4,32}$")
 _CHECKPOINT_ID_PATTERN = re.compile(r"^CP-[0-9A-Z]{4,32}$")
 _WORKSPACE_ID_PATTERN = re.compile(r"^WS-[0-9A-Z]{4,32}$")
 _PLAN_ID_PATTERN = re.compile(r"^PLAN-[0-9A-Z]{4,32}$")
+
+#: ``EXE-`` is accepted so executions recorded by phases 2 to 4 keep resolving;
+#: everything created from phase 5 onwards uses ``EXEC-``.
+_EXECUTION_ID_PATTERN = re.compile(r"^(?:EXEC|EXE)-[0-9A-Z]{4,32}$")
 
 
 def is_task_id(value: str) -> bool:
@@ -63,6 +74,11 @@ def is_workspace_id(value: str) -> bool:
 def is_plan_id(value: str) -> bool:
     """True when ``value`` is a well-formed plan id."""
     return bool(_PLAN_ID_PATTERN.match(value))
+
+
+def is_execution_id(value: str) -> bool:
+    """True when ``value`` is a well-formed execution id, old prefix included."""
+    return bool(_EXECUTION_ID_PATTERN.match(value))
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,6 +178,61 @@ class TaskPaths:
             sorted(entry.name for entry in self.plans_dir.iterdir() if _is_plan_dir(entry))
         )
 
+    @property
+    def runs_dir(self) -> Path:
+        """Directory holding one subdirectory per execution."""
+        return self.root / RUNS_DIRNAME
+
+    def run_dir(self, execution_id: str) -> Path:
+        """Directory of one execution's logs and result.
+
+        Raises:
+            InvalidIdentifierError: The id is not well-formed, and would
+                therefore be an unsafe path component.
+        """
+        if not is_execution_id(execution_id):
+            raise InvalidIdentifierError(execution_id, "execution", "EXEC-XXXXXXXX")
+        return self.runs_dir / execution_id
+
+    def execution_file(self, execution_id: str) -> Path:
+        """``execution.yaml``: what was launched, and how it ended."""
+        return self.run_dir(execution_id) / EXECUTION_FILENAME
+
+    def execution_result_file(self, execution_id: str) -> Path:
+        """``result.yaml``: the parsed outcome and the agent's own report."""
+        return self.run_dir(execution_id) / EXECUTION_RESULT_FILENAME
+
+    def execution_events_file(self, execution_id: str) -> Path:
+        """``events.jsonl``: the provider's stream, normalised.
+
+        Deliberately *not* the task's event log: a task's history records
+        lifecycle, not every token an agent produced.
+        """
+        return self.run_dir(execution_id) / EXECUTION_EVENTS_FILENAME
+
+    def execution_stdout_file(self, execution_id: str) -> Path:
+        """Raw stdout of one execution."""
+        return self.run_dir(execution_id) / EXECUTION_STDOUT_FILENAME
+
+    def execution_stderr_file(self, execution_id: str) -> Path:
+        """Raw stderr of one execution."""
+        return self.run_dir(execution_id) / EXECUTION_STDERR_FILENAME
+
+    def execution_ids(self) -> tuple[str, ...]:
+        """Ids of every recorded execution, sorted."""
+        if not self.runs_dir.is_dir():
+            return ()
+        return tuple(sorted(entry.name for entry in self.runs_dir.iterdir() if _is_run_dir(entry)))
+
+    @property
+    def lease_file(self) -> Path:
+        """The file whose OS lock serialises writers for this task.
+
+        Its *contents* are advisory metadata; the lock the operating system
+        holds on it is the authority (ADR-0015).
+        """
+        return self.root / LEASE_FILENAME
+
     def workspace_file(self, workspace_id: str) -> Path:
         """Metadata document of one workspace.
 
@@ -189,6 +260,7 @@ class TaskPaths:
             self.checkpoints_dir,
             self.workspaces_dir,
             self.plans_dir,
+            self.runs_dir,
             self.logs_dir,
             self.prompts_dir,
         ):
@@ -235,6 +307,10 @@ def _is_task_dir(entry: Path) -> bool:
 
 def _is_plan_dir(entry: Path) -> bool:
     return entry.is_dir() and is_plan_id(entry.name)
+
+
+def _is_run_dir(entry: Path) -> bool:
+    return entry.is_dir() and is_execution_id(entry.name)
 
 
 def _revision_segment(revision: int) -> str:

@@ -46,8 +46,10 @@ class CreateAssignmentService:
         await services.repository.load_spec(task_id)
 
         # Validated now rather than at start: declaring an assignment for an
-        # agent that can never run it only postpones the same error.
-        services.executable_agent(agent_id)
+        # agent FlowMarshal cannot drive at all only postpones the same error.
+        # Whether the installed CLI allows a headless write mode is checked when
+        # the assignment starts, not here.
+        services.assignable_agent(agent_id)
 
         assignment_id = services.ids.new_assignment_id()
         await services.events.append(

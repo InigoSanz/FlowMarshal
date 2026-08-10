@@ -11,11 +11,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from flowmarshal.agents.registry import AgentRegistry
+from flowmarshal.domain.agents import AgentAdapter
 from flowmarshal.domain.clock import Clock
 from flowmarshal.domain.events import TaskEvent, TaskEventFactory
 from flowmarshal.domain.execution import ExecutableAgentAdapter
 from flowmarshal.domain.git import GitClient
 from flowmarshal.domain.ids import IdGenerator
+from flowmarshal.domain.managed import ManagedAgentAdapter
 from flowmarshal.domain.tasks import TaskState
 from flowmarshal.errors import AgentNotExecutableError
 from flowmarshal.projection.task_projector import TaskProjector
@@ -85,14 +87,36 @@ class TaskServices:
         return spec.repository.root
 
     def executable_agent(self, agent_id: str) -> ExecutableAgentAdapter:
-        """Resolve an agent that FlowMarshal can actually run.
+        """Resolve an agent FlowMarshal drives **in process**.
+
+        The phase 2 contract, which in practice means the built-in fake. Real
+        CLIs are driven as external processes and answer to
+        :meth:`assignable_agent` instead.
 
         Raises:
             UnknownAgentError: The id is not registered.
-            AgentNotExecutableError: The agent exists but only supports
-                diagnostics in this phase.
+            AgentNotExecutableError: The agent exists but is not an in-process
+                adapter.
         """
         adapter = self.registry.get(agent_id)
         if not isinstance(adapter, ExecutableAgentAdapter):
             raise AgentNotExecutableError(agent_id)
         return adapter
+
+    def assignable_agent(self, agent_id: str) -> AgentAdapter:
+        """Resolve an agent that work may be assigned to.
+
+        Either contract qualifies from phase 5: the in-process fake, or a real
+        CLI FlowMarshal can drive as a process. Whether that CLI's *installed
+        build* allows a headless write mode is a separate question, answered by
+        a probe when the assignment actually starts - declaring the work must not
+        require the agent to be installed on this machine right now.
+
+        Raises:
+            UnknownAgentError: The id is not registered.
+            AgentNotExecutableError: The agent cannot be driven at all.
+        """
+        adapter = self.registry.get(agent_id)
+        if isinstance(adapter, ExecutableAgentAdapter | ManagedAgentAdapter):
+            return adapter
+        raise AgentNotExecutableError(agent_id)

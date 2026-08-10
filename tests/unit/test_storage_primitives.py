@@ -190,7 +190,7 @@ def test_sequential_ids_are_deterministic() -> None:
 
     assert generator.new_assignment_id() == "ASG-00000001"
     assert generator.new_checkpoint_id() == "CP-00000002"
-    assert generator.new_execution_id() == "EXE-00000003"
+    assert generator.new_execution_id() == "EXEC-00000003"
     assert generator.new_task_id(datetime(2026, 8, 6, tzinfo=UTC)) == "FM-20260806-00000004"
 
 

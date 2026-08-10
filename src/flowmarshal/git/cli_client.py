@@ -183,6 +183,18 @@ class GitCliClient(GitClient):
         # -z means no quoting, so paths with spaces or accents arrive verbatim.
         return tuple(entry for entry in result.stdout.split("\0") if entry)
 
+    async def commits_since(self, cwd: Path, base_commit: str) -> tuple[str, ...]:
+        result = await self._git(
+            ["log", "--format=%h %s", f"{base_commit}..HEAD"],
+            cwd=cwd,
+        )
+        if not result.succeeded:
+            # An unknown base or an unborn branch is not worth failing a whole
+            # execution over: the caller only wants to know about surprises.
+            logger.debug("Could not list commits since %s in %s", base_commit, cwd)
+            return ()
+        return tuple(line.strip() for line in result.stdout.splitlines() if line.strip())
+
     # -- refs -------------------------------------------------------------- #
 
     async def is_valid_branch_name(self, name: str) -> bool:

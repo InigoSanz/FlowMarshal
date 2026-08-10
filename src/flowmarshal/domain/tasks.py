@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from flowmarshal.domain.assignments import Assignment
 from flowmarshal.domain.clock import UtcDatetime
 from flowmarshal.domain.plans import PlanStatus, TaskPlan
+from flowmarshal.domain.runs import ExecutionSummary
 from flowmarshal.domain.workspaces import Workspace, WorkspaceKind
 
 __all__ = [
@@ -124,6 +125,8 @@ class TaskState(BaseModel):
     checkpoints: list[CheckpointRef] = Field(default_factory=list)
     workspaces: list[Workspace] = Field(default_factory=list)
     plans: list[TaskPlan] = Field(default_factory=list)
+    executions: list[ExecutionSummary] = Field(default_factory=list)
+    """One entry per launched process, oldest first (phase 5)."""
 
     def assignment(self, assignment_id: str) -> Assignment | None:
         """Return the assignment with that id, or ``None``."""
@@ -185,6 +188,37 @@ class TaskState(BaseModel):
     def latest_checkpoint(self) -> CheckpointRef | None:
         """Most recently created checkpoint, or ``None``."""
         return self.checkpoints[-1] if self.checkpoints else None
+
+    def execution(self, execution_id: str) -> ExecutionSummary | None:
+        """Return the execution summary with that id, or ``None``."""
+        for candidate in self.executions:
+            if candidate.execution_id == execution_id:
+                return candidate
+        return None
+
+    def executions_of(self, assignment_id: str) -> tuple[ExecutionSummary, ...]:
+        """Every execution launched against an assignment, oldest first."""
+        return tuple(item for item in self.executions if item.assignment_id == assignment_id)
+
+    def latest_execution(self, assignment_id: str) -> ExecutionSummary | None:
+        """Most recent execution of an assignment, or ``None``."""
+        found = self.executions_of(assignment_id)
+        return found[-1] if found else None
+
+    @property
+    def running_executions(self) -> tuple[ExecutionSummary, ...]:
+        """Executions the log still believes are alive."""
+        return tuple(item for item in self.executions if item.is_running)
+
+    def last_session_for(self, assignment_id: str) -> str | None:
+        """Most recent provider session id recorded for an assignment.
+
+        Used to continue a turn natively instead of starting a new session.
+        """
+        for candidate in reversed(self.executions_of(assignment_id)):
+            if candidate.session_id:
+                return candidate.session_id
+        return None
 
     @property
     def active_assignments(self) -> tuple[Assignment, ...]:

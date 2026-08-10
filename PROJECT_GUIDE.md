@@ -1,6 +1,6 @@
 # FlowMarshal — Guía maestra del proyecto
 
-> **Estado del proyecto: fases 1, 2, 3 y 4 completadas.**
+> **Estado del proyecto: fases 1 a 5 completadas.**
 >
 > **Fase 1:** `--version`, `doctor`, `init`, `config show`, `agent list`,
 > `agent probe`, las abstracciones `ProcessRunner`, `AgentAdapter`,
@@ -24,16 +24,29 @@
 > digest es verificable; aprobar emite un único evento con todas las
 > asignaciones (ADR-0010, ADR-0011, ADR-0012).
 >
-> **Importante:** todavía **no se ejecutan** `claude`, `codex`, `agent` ni
-> `agy`. El único agente ejecutable —y el único que implementa el contrato de
-> planificación— es el interno `fake` (ADR-0007, ADR-0012). Su propuesta por
-> defecto es deliberadamente simple: una asignación que hace todo. Un plan real
-> se escribe a mano y se importa. La ejecución y la planificación con agentes
-> reales llegan en la fase 5.
+> **Fase 5:** `run`, `execution list/show/reconcile`, `task accept-assignment`,
+> `task continue-assignment` y `agent probe` con matriz de capacidades.
+> FlowMarshal lanza de verdad los CLI instalados, en paralelo, cada uno en su
+> worktree, y registra cada proceso como una ejecución propia (ADR-0013 a
+> ADR-0016).
 >
-> No implementado: ejecución multiagente gestionada, PTY interactivo,
-> integración de ramas, motor de verificación y Docker Compose. Consulta
-> [`docs/backlog.md`](docs/backlog.md).
+> **Importante:** lo que FlowMarshal puede pedirle a cada agente lo determina el
+> sondeo de la CLI instalada, no una lista fija (ADR-0013). Un proveedor que no
+> esté instalado sale `UNAVAILABLE` y en esa máquina no ejecuta, no planifica y
+> no revisa; uno instalado ofrece lo que documente su versión. `flowmarshal
+> agent probe` es la respuesta para cada equipo.
+>
+> **Importante:** FlowMarshal **no desactiva las protecciones de un proveedor**
+> para poder automatizarlo. Solo lo conduce para escribir cuando su versión
+> instalada ofrece un modo acotado al workspace; si la única alternativa es un
+> flag de bypass, ese agente no implementa hasta la fase 6 (ADR-0016).
+>
+> **Importante:** un agente que termina limpio **no completa su asignación**. La
+> deja `WAITING_FOR_USER` y una persona la acepta explícitamente. La verificación
+> automática llega en la fase 7 (ADR-0014).
+>
+> No implementado: PTY interactivo, integración de ramas, motor de verificación
+> y Docker Compose. Consulta [`docs/backlog.md`](docs/backlog.md).
 >
 > Este documento describe el producto **completo**, no solo lo ya construido.
 > Para el diseño de lo implementado:
@@ -44,8 +57,12 @@
 > [`docs/checkpoint-format.md`](docs/checkpoint-format.md),
 > [`docs/planning-lifecycle.md`](docs/planning-lifecycle.md),
 > [`docs/plan-schema.md`](docs/plan-schema.md),
-> [`docs/path-ownership.md`](docs/path-ownership.md) y
-> [`docs/planning-context.md`](docs/planning-context.md).
+> [`docs/path-ownership.md`](docs/path-ownership.md),
+> [`docs/planning-context.md`](docs/planning-context.md),
+> [`docs/managed-execution.md`](docs/managed-execution.md),
+> [`docs/agent-capabilities.md`](docs/agent-capabilities.md),
+> [`docs/execution-lifecycle.md`](docs/execution-lifecycle.md) y
+> [`docs/provider-safety.md`](docs/provider-safety.md).
 
 ## 1. Resumen
 
@@ -1431,6 +1448,15 @@ Funciones:
 - Detección de límite.
 - Selección de modelo configurable.
 - Modos no interactivos y salida estructurada.
+
+Implementado así: los cuatro adaptadores existen, y lo que cada uno puede hacer
+lo determina el sondeo de la CLI instalada en cada máquina (ADR-0013), no una
+lista fija. Para *escribir* hace falta además un modo acotado al workspace:
+FlowMarshal no pasa flags de bypass, así que un proveedor puede quedar como
+`READ_ONLY_HEADLESS` o `INTERACTIVE_REQUIRED` hasta la fase 6 (ADR-0016).
+Además, terminar un proceso con éxito no completa una asignación: la deja
+pendiente de aceptación humana hasta que la fase 7 traiga la verificación
+(ADR-0014). Ver [`docs/managed-execution.md`](docs/managed-execution.md).
 
 ### Fase 6 — PTY interactivo
 

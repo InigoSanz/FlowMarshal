@@ -13,6 +13,8 @@ __all__ = [
     "AgentCannotPlanError",
     "AgentExecutionError",
     "AgentNotExecutableError",
+    "AgentNotSafeForHeadlessError",
+    "AssignmentNotAcceptableError",
     "AssignmentNotCompletableError",
     "AssignmentNotFoundError",
     "AssignmentNotReadyError",
@@ -25,6 +27,8 @@ __all__ = [
     "EventSequenceError",
     "EventTaskMismatchError",
     "EventTooLargeError",
+    "ExecutionError",
+    "ExecutionNotFoundError",
     "FlowMarshalError",
     "GitCommandError",
     "HandoffError",
@@ -42,9 +46,12 @@ __all__ = [
     "PlanningError",
     "ProjectNotInitializedError",
     "ProjectionError",
+    "PromptTooLargeError",
     "ReconciliationError",
     "StalePlanRevisionError",
     "TaskAlreadyExistsError",
+    "TaskLeaseError",
+    "TaskLeaseHeldError",
     "TaskNotFoundError",
     "UnknownAgentError",
     "UnsupportedEventSchemaError",
@@ -113,18 +120,19 @@ class NotAGitRepositoryError(FlowMarshalError):
 
 
 class AgentNotExecutableError(FlowMarshalError):
-    """Raised when an agent exists but cannot be run yet.
+    """Raised when an agent exists but FlowMarshal cannot drive it at all.
 
-    Phase 2 can only execute the built-in ``fake`` agent. The real CLIs are
-    wired for diagnostics only until phase 5 (ADR-0007).
+    Distinct from :class:`AgentNotSafeForHeadlessError`, which is about a CLI
+    FlowMarshal *can* drive whose installed build offers no bounded write mode
+    (ADR-0007, ADR-0016).
     """
 
     def __init__(self, agent_id: str) -> None:
         self.agent_id = agent_id
         super().__init__(
-            f"Agent {agent_id!r} cannot be executed yet: FlowMarshal only drives the "
-            f"built-in 'fake' agent in this phase. Real agent execution arrives in "
-            f"phase 5. Use '--agent fake' to exercise the task lifecycle."
+            f"Agent {agent_id!r} cannot be driven by FlowMarshal. Real CLIs run as external "
+            f"processes and the built-in 'fake' agent runs in process; this one is neither. "
+            f"Run 'flowmarshal agent probe' to see what each configured agent supports."
         )
 
 
@@ -621,3 +629,82 @@ class AssignmentNotReadyError(PlanningError):
             f"Assignment {assignment_id} is waiting for its dependencies:\n{listed}\n"
             f"Finish them first. A dependency counts as done when it reaches COMPLETED."
         )
+
+
+class ExecutionError(FlowMarshalError):
+    """Base for everything that goes wrong around a managed execution."""
+
+
+class ExecutionNotFoundError(ExecutionError):
+    """Raised when an execution id does not belong to the task."""
+
+    def __init__(self, execution_id: str, task_id: str, known: tuple[str, ...] = ()) -> None:
+        self.execution_id = execution_id
+        listed = ", ".join(known) if known else "none recorded"
+        super().__init__(
+            f"Execution {execution_id} does not belong to task {task_id}. Known: {listed}."
+        )
+
+
+class PromptTooLargeError(ExecutionError):
+    """Raised when a prompt cannot be delivered to a CLI safely.
+
+    Reported before the call rather than after: Windows truncating a command
+    line produces an agent that silently received half a briefing.
+    """
+
+    def __init__(self, agent_id: str, characters: int, limit: int) -> None:
+        self.agent_id = agent_id
+        super().__init__(
+            f"The prompt for agent {agent_id!r} is {characters} characters, over the "
+            f"{limit} character limit for command-line delivery. Reduce the task description "
+            f"or the number of dependencies carried into the briefing."
+        )
+
+
+class AgentNotSafeForHeadlessError(ExecutionError):
+    """Raised when a provider cannot be automated without lowering its guard.
+
+    FlowMarshal will not pass a flag whose purpose is to disable permission
+    checks or sandboxing wholesale. When that is the only way a CLI can write,
+    the honest answer is to wait for the interactive mode of phase 6.
+    """
+
+    def __init__(self, agent_id: str, level: str, reason: str) -> None:
+        self.agent_id = agent_id
+        self.level = level
+        super().__init__(
+            f"Agent {agent_id!r} cannot be run headlessly right now ({level}): {reason}\n"
+            f"FlowMarshal does not disable a provider's permission checks to work around "
+            f"this. Use an agent whose probe reports SAFE_HEADLESS, or wait for the "
+            f"interactive mode in phase 6."
+        )
+
+
+class AssignmentNotAcceptableError(ExecutionError):
+    """Raised when an assignment cannot be accepted as finished yet."""
+
+    def __init__(self, assignment_id: str, reason: str) -> None:
+        self.assignment_id = assignment_id
+        super().__init__(f"Assignment {assignment_id} cannot be accepted: {reason}")
+
+
+class TaskLeaseHeldError(ExecutionError):
+    """Raised when another FlowMarshal process is already mutating the task.
+
+    Read-only commands are unaffected, and the message says so: the common case
+    is a long ``run`` in one terminal and a curious ``status`` in another.
+    """
+
+    def __init__(self, task_id: str, holder: str) -> None:
+        self.task_id = task_id
+        self.holder = holder
+        super().__init__(
+            f"Task {task_id} is currently controlled by {holder}.\n"
+            f"Read-only commands ('status', 'logs', 'task show', 'execution list') are still "
+            f"available. Wait for that process to finish, or stop it, before mutating the task."
+        )
+
+
+class TaskLeaseError(ExecutionError):
+    """Raised when the task lease itself could not be acquired or released."""

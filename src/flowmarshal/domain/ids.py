@@ -16,6 +16,7 @@ __all__ = [
     "ASSIGNMENT_PREFIX",
     "CHECKPOINT_PREFIX",
     "EXECUTION_PREFIX",
+    "LEGACY_EXECUTION_PREFIX",
     "PLAN_PREFIX",
     "TASK_PREFIX",
     "TOKEN_ALPHABET",
@@ -28,7 +29,10 @@ __all__ = [
 TASK_PREFIX = "FM"
 ASSIGNMENT_PREFIX = "ASG"
 CHECKPOINT_PREFIX = "CP"
-EXECUTION_PREFIX = "EXE"
+EXECUTION_PREFIX = "EXEC"
+LEGACY_EXECUTION_PREFIX = "EXE"
+"""Phase 2-4 executions. Still readable; nothing new is generated with it."""
+
 WORKSPACE_PREFIX = "WS"
 PLAN_PREFIX = "PLAN"
 
@@ -71,7 +75,12 @@ class IdGenerator(ABC):
         return f"{CHECKPOINT_PREFIX}-{self.token()}"
 
     def new_execution_id(self) -> str:
-        """Build ``EXE-XXXXXXXX``."""
+        """Build ``EXEC-XXXXXXXX``.
+
+        An execution is one launched process, not the assignment it works on:
+        from phase 5 an assignment can have several (ADR-0014). Ids written by
+        phases 2 to 4 use the shorter ``EXE-`` prefix and are still read.
+        """
         return f"{EXECUTION_PREFIX}-{self.token()}"
 
     def new_plan_id(self) -> str:

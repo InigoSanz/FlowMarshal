@@ -12,6 +12,7 @@ from flowmarshal.domain.assignments import Assignment
 from flowmarshal.domain.checkpoints import (
     STAGED_PATCH_FILENAME,
     WORKING_PATCH_FILENAME,
+    AgentCheckpointContribution,
     Checkpoint,
     CheckpointManifest,
     VerificationEvidence,
@@ -82,6 +83,7 @@ class CreateCheckpointService:
         assignment: Assignment,
         *,
         workspace: Workspace | None = None,
+        contribution: AgentCheckpointContribution | None = None,
     ) -> CapturedCheckpoint:
         """Capture a checkpoint for an assignment that has already been validated.
 
@@ -92,13 +94,20 @@ class CreateCheckpointService:
         checkout: capturing the user's own working tree would describe the wrong
         changes entirely. Assignments created before phase 3 have no workspace
         and still fall back to the repository root.
+
+        ``contribution`` is what the agent says it did. An in-process agent is
+        asked directly; a managed CLI has already said it, in the final envelope
+        of its last execution, so phase 5 passes that in rather than asking a
+        process that has since exited.
         """
         services = self._services
-        adapter = services.executable_agent(assignment.agent_id)
         source = workspace.worktree_path if workspace else spec.repository.root
-        execution = execution_from_assignment(assignment, source)
 
-        contribution = await adapter.create_checkpoint_contribution(execution)
+        if contribution is None:
+            adapter = services.executable_agent(assignment.agent_id)
+            contribution = await adapter.create_checkpoint_contribution(
+                execution_from_assignment(assignment, source)
+            )
         captured = await self._collector.collect(source)
 
         manifest = CheckpointManifest(

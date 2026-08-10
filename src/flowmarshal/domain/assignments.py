@@ -115,6 +115,12 @@ class Assignment(BaseModel):
     plan_id: str | None = None
     plan_revision: int | None = None
     plan_assignment_key: str | None = None
+    role: str = ""
+    """What the plan asked this agent to be: implementation, review, docs..."""
+
+    goal: str = ""
+    """What the plan asked it to achieve, carried so a briefing can be built
+    without reopening the plan artefact."""
     """The key this assignment had in the plan, kept so a materialised
     assignment can be traced back to the proposal it came from."""
 

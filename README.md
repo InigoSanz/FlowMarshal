@@ -1,4 +1,4 @@
-# FlowMarshal
+﻿# FlowMarshal
 
 Supervisor local de CLIs de agentes de programación para **Windows**.
 
@@ -15,19 +15,25 @@ equipo:
 FlowMarshal **no** usa las API de los proveedores ni gestiona sus tokens. Ejecuta
 los comandos locales con las sesiones y suscripciones que ya tienes.
 
-> **Estado: fase 4.** Sobre la base de las fases 1 a 3 (diagnóstico,
-> configuración, tareas, eventos append-only, checkpoints, relevo y worktrees
-> aislados) se añade la **planificación**: proponer cómo repartir una tarea entre
-> varios agentes, validarlo, revisarlo y aprobarlo. Un plan es una propuesta;
-> hasta que se aprueba una revisión concreta no existe ninguna asignación,
-> ninguna rama y ningún proceso.
+> **Estado: fase 5.** Sobre las fases 1 a 4 (diagnóstico, tareas, checkpoints,
+> worktrees aislados y planificación) se añade la **ejecución gestionada**:
+> FlowMarshal lanza de verdad los CLI que tienes instalados, en paralelo, cada
+> uno en su worktree, y registra lo que hicieron.
 >
-> Todavía **no** se ejecutan `claude`, `codex`, `agent` ni `agy`: el único agente
-> ejecutable —y el único que sabe planificar— es el interno `fake`, cuya
-> propuesta por defecto es deliberadamente simple. Un plan de verdad se escribe a
-> mano y se importa. Tampoco hay ejecución paralela gestionada, integración de
-> ramas, motor de verificación ni sesión interactiva PTY. Consulta
-> [`docs/backlog.md`](docs/backlog.md) para el plan por fases.
+> Qué puede hacer cada CLI **se observa** de su `--version` y su `--help`, no se
+> presupone: ejecuta `flowmarshal agent probe` y lo verás para tu equipo. Un
+> agente que no esté instalado sale `UNAVAILABLE` y ahí no ejecuta, no planifica
+> y no revisa.
+>
+> Y FlowMarshal **nunca pasa un flag que desactive los permisos o el sandbox de
+> un proveedor**: si la única forma de que escriba es desarmarlo, no implementa
+> hasta la fase 6, aunque esté instalado.
+>
+> Un agente que termina limpio **no completa su asignación**: la deja esperando
+> a que una persona la acepte. La verificación automática llega en la fase 7.
+>
+> Todavía no hay sesión interactiva PTY, integración de ramas ni motor de
+> verificación. Consulta [`docs/backlog.md`](docs/backlog.md).
 
 ---
 
@@ -174,6 +180,33 @@ uv run flowmarshal task assignments FM-20260806-A1B2C3D4
 
 # Cerrar una asignacion del agente falso (solo desarrollo)
 uv run flowmarshal task complete-assignment FM-20260806-A1B2C3D4 --assignment ASG-7K3MQ9WZ --summary "Endpoint listo"
+
+# --- Ejecucion con agentes reales (fase 5) ---
+
+# Que sabe hacer cada CLI instalado. No envia prompts ni consume cuota
+uv run flowmarshal agent probe
+uv run flowmarshal agent probe claude --evidence
+
+# Ver que se ejecutaria, sin lanzar nada
+uv run flowmarshal run FM-20260806-A1B2C3D4 --dry-run
+
+# Ejecutar en paralelo lo que el plan permita
+uv run flowmarshal run FM-20260806-A1B2C3D4 --max-parallel 2
+uv run flowmarshal run FM-20260806-A1B2C3D4 --assignment ASG-7K3MQ9WZ
+uv run flowmarshal run FM-20260806-A1B2C3D4 --model claude=<modelo>
+
+# Inspeccionar los procesos lanzados
+uv run flowmarshal execution list FM-20260806-A1B2C3D4
+uv run flowmarshal execution show FM-20260806-A1B2C3D4 --execution EXEC-4T7BQ1ZC
+uv run flowmarshal logs FM-20260806-A1B2C3D4 --assignment ASG-7K3MQ9WZ --stream stdout
+
+# Otro turno del mismo agente, o aceptar su trabajo
+uv run flowmarshal task continue-assignment FM-20260806-A1B2C3D4 --assignment ASG-7K3MQ9WZ --message "Usa la alternativa B"
+uv run flowmarshal task accept-assignment FM-20260806-A1B2C3D4 --assignment ASG-7K3MQ9WZ
+
+# Recuperar ejecuciones que quedaron colgadas tras un cierre brusco
+uv run flowmarshal execution reconcile FM-20260806-A1B2C3D4 --check
+uv run flowmarshal execution reconcile FM-20260806-A1B2C3D4 --repair
 ```
 
 Añade `--verbose` a cualquier comando para activar logs de depuración:
@@ -395,6 +428,36 @@ Detalles completos en [`docs/task-lifecycle.md`](docs/task-lifecycle.md),
 [`docs/worktree-safety.md`](docs/worktree-safety.md) y
 [`docs/checkpoint-format.md`](docs/checkpoint-format.md).
 
+### Agentes reales
+
+Lo que FlowMarshal puede pedirle a cada agente sale de sondear **el binario que
+tienes instalado**, no de una lista fija:
+
+```powershell
+uv run flowmarshal agent probe
+```
+
+Un agente `UNAVAILABLE` —no instalado, o deshabilitado— no hace nada en esa
+máquina. Uno instalado ofrece lo que documente su versión, y puede cambiar al
+actualizarlo.
+
+Sobre esa base, FlowMarshal solo lo conduce automáticamente para **escribir**
+cuando su versión ofrece un modo acotado al workspace. Nunca pasa
+`--dangerously-skip-permissions`, `--dangerously-bypass-approvals-and-sandbox`,
+`--sandbox danger-full-access`, `--yolo` ni equivalentes: si esa fuera la única
+forma de que escribiese, no implementa hasta la fase 6, y `agent probe` dice por
+qué.
+
+Un agente que termina bien deja su asignación en `WAITING_FOR_USER`. Tú la
+aceptas después de mirar el diff y los avisos de alcance. Mientras un `run` está
+en marcha, `status` y `logs` siguen funcionando desde otra terminal; un segundo
+comando que escriba se rechaza diciendo quién tiene la tarea.
+
+Detalles en [`docs/managed-execution.md`](docs/managed-execution.md),
+[`docs/agent-capabilities.md`](docs/agent-capabilities.md),
+[`docs/execution-lifecycle.md`](docs/execution-lifecycle.md) y
+[`docs/provider-safety.md`](docs/provider-safety.md).
+
 ### Planes
 
 Un plan reparte una tarea entre varios agentes, y **es solo una propuesta**:
@@ -471,7 +534,11 @@ está disponible.
 | [`docs/plan-schema.md`](docs/plan-schema.md) | Formato de un plan, campo a campo |
 | [`docs/path-ownership.md`](docs/path-ownership.md) | Cómo se detecta que dos agentes chocarían |
 | [`docs/planning-context.md`](docs/planning-context.md) | Qué ve un planificador de tu repositorio |
-| [`docs/backlog.md`](docs/backlog.md) | Fases 5 a 8 |
+| [`docs/managed-execution.md`](docs/managed-execution.md) | Cómo se lanza y se vigila un CLI real |
+| [`docs/agent-capabilities.md`](docs/agent-capabilities.md) | Qué sabe hacer cada CLI en tu máquina |
+| [`docs/execution-lifecycle.md`](docs/execution-lifecycle.md) | Asignación vs ejecución, y sus estados |
+| [`docs/provider-safety.md`](docs/provider-safety.md) | Qué protecciones no se desactivan, y por qué |
+| [`docs/backlog.md`](docs/backlog.md) | Fases 6 a 8 |
 | [`docs/pty-host.md`](docs/pty-host.md) | Contrato del host PTY en .NET |
 | [`docs/adr/`](docs/adr/) | Decisiones de arquitectura |
 

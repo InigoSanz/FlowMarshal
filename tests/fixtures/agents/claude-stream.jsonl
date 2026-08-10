@@ -1,0 +1,8 @@
+{"type":"system","subtype":"init","session_id":"11111111-2222-3333-4444-555555555555","model":"test-model","cwd":"/workspace","permissionMode":"acceptEdits","tools":["Edit","Bash"],"unknown_future_field":true}
+{"type":"assistant","message":{"content":[{"type":"text","text":"Reading the existing handler before changing anything."}]},"session_id":"11111111-2222-3333-4444-555555555555"}
+{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit","input":{"file_path":"src/api/orders.py"}}]},"session_id":"11111111-2222-3333-4444-555555555555"}
+{"type":"user","message":{"content":[{"type":"tool_result","content":[{"type":"text","text":"File updated"}],"is_error":false}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"python -m pytest"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","content":"1 failed","is_error":true}]}}
+{"type":"assistant","message":{"content":[{"type":"text","text":"Fixed the failing assertion and re-ran the tests."}]}}
+{"type":"result","subtype":"success","is_error":false,"num_turns":4,"duration_ms":8123,"session_id":"11111111-2222-3333-4444-555555555555","result":"Implemented the orders endpoint.\n\n```json\n{\"status\": \"completed\", \"summary\": \"Added the orders endpoint and its tests\", \"completed\": [\"endpoint\", \"tests\"], \"pending\": [], \"questions\": [], \"commands_run\": [\"python -m pytest\"]}\n```"}

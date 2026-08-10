@@ -1,6 +1,6 @@
 # Backlog
 
-Las fases 1 a 4 están completadas. Este documento describe las siguientes, en
+Las fases 1 a 5 están completadas. Este documento describe las siguientes, en
 orden de dependencia. Cada fase indica qué entrega, qué contratos nuevos
 introduce y cuándo se considera terminada.
 
@@ -127,40 +127,64 @@ Detalle: [`planning-lifecycle.md`](planning-lifecycle.md),
 
 ---
 
-## Fase 5 — Ejecución multiagente gestionada
+## Fase 5 — Ejecución multiagente gestionada (COMPLETADA)
 
-**Entrega**
+Comandos `run`, `execution list/show/reconcile`, `task accept-assignment`,
+`task continue-assignment`, y `agent probe` ampliado con la matriz de
+capacidades. Contratos `ManagedAgentAdapter`, `AgentInvocationBuilder`,
+`AgentStreamParser`, `ExecutionRepository` y `TaskLeaseManager`.
 
-```powershell
-flowmarshal run DEV-20260806-001
-flowmarshal handoff codex claude
-```
+Las capacidades se **observan** de `--version` y `--help` en vez de declararse;
+una asignación y una ejecución pasan a ser entidades distintas; el supervisor
+lanza, vigila, clasifica y registra; y un exit 0 deja la asignación esperando a
+una persona, no completada.
 
-**Trabajo**
+Detalle: [`managed-execution.md`](managed-execution.md),
+[`agent-capabilities.md`](agent-capabilities.md),
+[`execution-lifecycle.md`](execution-lifecycle.md),
+[`provider-safety.md`](provider-safety.md),
+[ADR-0013](adr/0013-runtime-agent-capability-probing.md),
+[ADR-0014](adr/0014-managed-agent-execution.md),
+[ADR-0015](adr/0015-single-writer-task-lease.md),
+[ADR-0016](adr/0016-safe-headless-provider-policy.md).
 
-- Ejecución paralela con `asyncio.TaskGroup` y límite de concurrencia.
-- Streaming de logs por agente.
-- Cancelación global que termina todos los árboles de procesos.
-- Detección de límite de uso por patrones configurables
-  (`quota_detection.stdout_patterns`, etc.) → estado `BLOCKED_QUOTA`.
-- Selección de modelo configurable, con advertencia si el CLI no la soporta.
-- Aquí se **confirman contra los CLI reales** las `AgentCapabilities` que la
-  fase 1 declaró; hasta entonces son valores declarados, no verificados.
+**Diferencias respecto a lo previsto**
 
-**Terminada cuando**
+- **Que los cuatro proveedores participen no es una propiedad de FlowMarshal,
+  sino de cada máquina.** Lo que un agente puede hacer sale del sondeo de la CLI
+  instalada (ADR-0013): sin instalar es `UNAVAILABLE` y no hace nada; instalado,
+  ofrece lo que su versión documente. Y para *escribir* hace falta además un modo
+  acotado al workspace, porque FlowMarshal no desactiva protecciones para
+  conseguirlo (ADR-0016). Se validó contra dos CLIs reales instalados durante la
+  fase; los adaptadores de `cursor` y `antigravity` no se han podido contrastar
+  con sus binarios y su detección es declarativa.
+- La detección de cuota no vive en un `quota_detection` global, sino en las
+  evidencias que declara cada adaptador, ampliables por configuración.
+- El planificador usa `asyncio.wait(FIRST_COMPLETED)` en vez de `TaskGroup`:
+  hace falta rellenar el hueco en cuanto uno acaba, no esperar a todos.
+- Se añadió un **lease entre procesos** que no estaba previsto: un `run` largo
+  y un `status` en otra terminal son el caso normal, y dos escritores
+  corromperían el log (ADR-0015).
+- Se añadió **aceptación humana** (`task accept-assignment`) como sustituto
+  provisional de la verificación de la fase 7.
 
-- Dos agentes trabajan a la vez sobre worktrees distintos.
-- Los cuatro participan cuando el usuario lo pide.
-- `Ctrl+C` no deja procesos huérfanos.
-- El relevo transfiere tarea, asignación, checkpoint, diff y errores.
-- `auto_handoff_on_quota` sigue desactivado por defecto.
+**Aplazado, con decisión tomada**
 
-**Riesgos**
+- Implementación con un proveedor cuyo único modo de escritura sea un bypass, o
+  que exija terminal → fase 6.
+- `--follow` y attach a un agente vivo → fase 6.
+- Verificación automática, que sustituirá a la aceptación humana → fase 7.
+- Handoff automático por cuota: sigue desactivado a propósito; FlowMarshal
+  sugiere el comando y decide la persona.
+- Aislar a los agentes en un contenedor, que sería la respuesta correcta a
+  largo plazo al problema que ADR-0016 resuelve diciendo que no.
 
-- Los CLI de agente pueden requerir TTY incluso en modo no interactivo. Si
-  ocurre, esta fase depende parcialmente de la fase 6.
-- Contrapresión de logs: un agente verboso puede llenar memoria si no se
-  aplica límite de buffer.
+**Riesgos confirmados**
+
+- La detección depende del texto de ayuda, que no es una API. Un cambio de
+  redacción degrada una capacidad a `UNSUPPORTED`: conservador, no peligroso.
+- La contrapresión de logs se resolvió con un tope por stream y un marcador de
+  truncado explícito.
 
 ---
 

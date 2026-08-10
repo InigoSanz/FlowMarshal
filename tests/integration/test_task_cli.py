@@ -222,19 +222,23 @@ def test_task_start(workspace) -> None:
     assert result.exit_code == 0, result.output
     assert "Started" in result.output
     assert ASSIGNMENT_ID_PATTERN.search(result.output)
-    assert "EXE-" in result.output
+    assert "EXEC-" in result.output
     assert "RUNNING" in result.output
     assert "ACTIVE" in result.output
 
 
-def test_task_start_with_a_real_agent_is_refused(workspace) -> None:
+def test_task_start_is_the_in_process_path_and_refuses_a_real_agent(workspace) -> None:
+    """``task start`` drives an agent *in process*; real CLIs go through ``run``.
+
+    Kept deliberately: the phase 2 command still means what it meant, and the
+    error points at the command that does drive external processes.
+    """
     task_id = create_task()
 
     result = cli.invoke(app, ["task", "start", task_id, "--agent", "claude"])
 
     assert result.exit_code == 2
-    assert "cannot be executed yet" in result.output
-    assert "phase 5" in result.output
+    assert "cannot be driven" in result.output or "external processes" in result.output
 
 
 def test_task_start_with_an_unknown_agent(workspace) -> None:
@@ -378,7 +382,12 @@ def test_handoff_updates_the_projection(workspace) -> None:
     assert "HANDOFF_COMPLETED" in result.output
 
 
-def test_handoff_to_a_non_executable_agent(workspace) -> None:
+def test_handoff_to_a_real_agent_is_allowed_from_phase_5(workspace) -> None:
+    """Handing work to a real agent is the whole point of the quota case.
+
+    Nothing is launched here: a handoff moves an assignment, it does not start
+    one.
+    """
     task_id = create_task()
     assignment_id = start_assignment(task_id)
 
@@ -386,8 +395,19 @@ def test_handoff_to_a_non_executable_agent(workspace) -> None:
         app, ["handoff", task_id, "--from-assignment", assignment_id, "--to-agent", "codex"]
     )
 
+    assert result.exit_code == 0, result.output
+    assert "codex" in result.output
+
+
+def test_handoff_to_an_unknown_agent_is_refused(workspace) -> None:
+    task_id = create_task()
+    assignment_id = start_assignment(task_id)
+
+    result = cli.invoke(
+        app, ["handoff", task_id, "--from-assignment", assignment_id, "--to-agent", "gemini"]
+    )
+
     assert result.exit_code == 2
-    assert "cannot be executed yet" in result.output
 
 
 def test_handoff_from_a_terminal_assignment(workspace) -> None:

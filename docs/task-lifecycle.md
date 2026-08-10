@@ -117,8 +117,16 @@ La regla que lo gobierna todo: **nada imprescindible vive solo en
         │       └── revisions\
         │           ├── 0001.yaml        inmutable
         │           └── 0001.context.yaml
+        ├── runs\        (fase 5: una carpeta por proceso lanzado)
+        │   └── EXEC-XXXXXXXX\
+        │       ├── execution.yaml
+        │       ├── result.yaml
+        │       ├── stdout.log
+        │       ├── stderr.log
+        │       └── events.jsonl
         ├── workspaces\  (fase 3: copia legible de cada worktree)
-        ├── logs\        (fase 5: salida de los agentes)
+        ├── task.lock    (fase 5: lease de un solo escritor)
+        ├── logs\
         └── prompts\     (el briefing entregado a cada ejecución)
 ```
 
@@ -133,7 +141,7 @@ La regla que lo gobierna todo: **nada imprescindible vive solo en
 | Tarea | `FM-YYYYMMDD-XXXXXXXX` | `FM-20260806-A1B2C3D4` |
 | Asignación | `ASG-XXXXXXXX` | `ASG-7K3MQ9WZ` |
 | Checkpoint | `CP-XXXXXXXX` | `CP-2VBN8HTR` |
-| Ejecución | `EXE-XXXXXXXX` | `EXE-QW4ZP1LM` |
+| Ejecución | `EXEC-XXXXXXXX` | `EXEC-QW4ZP1LM` (antes `EXE-`, aún legible) |
 | Workspace | `WS-XXXXXXXX` | `WS-J5P4V136` |
 | Plan | `PLAN-XXXXXXXX` | `PLAN-7QK3M2XA` |
 
@@ -202,6 +210,9 @@ que el trabajo cambió de manos, no que esté hecho. Ver
 | `PLAN_APPROVED` | Se aprueba una revisión | plan, revisión, digest, modo, **todas** las asignaciones ya con id, orden de integración, checks, avisos aceptados |
 | `PLAN_REJECTED` | Se descarta un plan | plan, revisión que se estaba viendo, motivo |
 | `ASSIGNMENT_COMPLETED` | Una asignación termina | asignación, agente, resumen, checkpoint (si lo hay) |
+| `AGENT_EXECUTION_STARTED` | Se lanza un proceso de agente | ejecución, asignación, agente, workspace, disparador, perfil de invocación, nivel de seguridad, modelo, PID |
+| `AGENT_EXECUTION_FINISHED` | El proceso termina | ejecución, estado, resultado, código de salida, duración, sesión, resumen, violaciones de alcance |
+| `AGENT_EXECUTION_BLOCKED` | Hace falta una persona | ejecución, resultado, detalle, comando sugerido |
 
 Estructura común:
 

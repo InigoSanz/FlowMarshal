@@ -20,6 +20,7 @@ from flowmarshal.domain.agents import (
     AgentProbeResult,
     AgentProbeStatus,
 )
+from flowmarshal.domain.clock import Clock, SystemClock
 from flowmarshal.domain.process import ProcessOutcome, ProcessRequest, ProcessRunner
 from flowmarshal.processes.executables import ResolvedExecutable, resolve_executable
 
@@ -42,7 +43,7 @@ class ExternalCliAgentAdapter(AgentAdapter):
     DISPLAY_NAME: ClassVar[str]
     DEFAULT_CAPABILITIES: ClassVar[AgentCapabilities]
 
-    __slots__ = ("_resolver", "_runner", "_settings")
+    __slots__ = ("_clock", "_resolver", "_runner", "_settings")
 
     def __init__(
         self,
@@ -50,16 +51,20 @@ class ExternalCliAgentAdapter(AgentAdapter):
         runner: ProcessRunner,
         *,
         resolver: ExecutableResolver = resolve_executable,
+        clock: Clock | None = None,
     ) -> None:
         """
         Args:
             settings: Configured executable, model, probe arguments and timeout.
             runner: The only channel to the OS.
             resolver: PATH lookup, overridable in tests.
+            clock: Time source for capability probes. Injected so a probed
+                capability matrix is reproducible in tests.
         """
         self._settings = settings
         self._runner = runner
         self._resolver = resolver
+        self._clock = clock or SystemClock()
 
     @property
     def descriptor(self) -> AgentDescriptor:
